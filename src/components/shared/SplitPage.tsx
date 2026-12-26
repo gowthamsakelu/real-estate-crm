@@ -44,6 +44,7 @@ export function SplitPage<T extends { id: string }>({
   searchPlaceholder,
   subtitle,
   items,
+  loading = false,
   tabs,
   filterOptions,
   filterAllLabel = 'All',
@@ -65,6 +66,7 @@ export function SplitPage<T extends { id: string }>({
   searchPlaceholder: string;
   subtitle: (items: T[]) => string;
   items: T[];
+  loading?: boolean;
   tabs: SplitTab<T>[];
   filterOptions?: DropdownOption[];
   filterAllLabel?: string;
@@ -93,6 +95,7 @@ export function SplitPage<T extends { id: string }>({
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
   const listRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLElement>(null);
   const phone = layout === 'mobile';
 
   useEffect(() => {
@@ -168,12 +171,59 @@ export function SplitPage<T extends { id: string }>({
   const detailCfg = selectedItem ? renderDetail(selectedItem) : null;
   const activeDTab = detailCfg?.tabs.some((t) => t.key === detailTab) ? detailTab : detailCfg?.tabs[0]?.key || 'overview';
 
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const scrollers = Array.from(root.querySelectorAll<HTMLElement>('.tabs-scroller'));
+    const syncFades = (el: HTMLElement) => {
+      const canLeft = el.scrollLeft > 4;
+      const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+      el.classList.toggle('fade-left', canLeft);
+      el.classList.toggle('fade-right', canRight);
+    };
+    const handlers = scrollers.map((el) => {
+      syncFades(el);
+      const onScroll = () => syncFades(el);
+      el.addEventListener('scroll', onScroll, { passive: true });
+      return { el, onScroll };
+    });
+    const onResize = () => scrollers.forEach(syncFades);
+    window.addEventListener('resize', onResize);
+    return () => {
+      handlers.forEach(({ el, onScroll }) => el.removeEventListener('scroll', onScroll));
+      window.removeEventListener('resize', onResize);
+    };
+  }, [phone, tabs.length, detailCfg?.tabs.length, selectedItem?.id]);
+
   const ddOptions: DropdownOption[] = filterOptions ? [{ value: '', label: filterAllLabel }, ...filterOptions] : [];
 
   const renderRows = () => {
+    if (loading) {
+      return (
+        <div className="list-fade" aria-busy="true" aria-label={`Loading ${pluralLabel.toLowerCase()}`}>
+          {[0, 1, 2, 3].map((idx) => (
+            <div key={idx} className="skel-card">
+              <div className="skel skel-avatar" />
+              <div className="skel-lines">
+                <div className="skel" style={{ width: '58%' }} />
+                <div className="skel" style={{ width: '82%' }} />
+                <div className="skel" style={{ width: '44%' }} />
+              </div>
+              <div className="skel-btns">
+                <div className="skel" />
+                <div className="skel" />
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
     if (!visible.length) {
       return (
         <div className="state-box">
+          <div className="state-box-ico">
+            <Icon name="search" size={20} />
+          </div>
           <h4>No {pluralLabel.toLowerCase()} match</h4>
           <p>Try clearing the search or switching tabs.</p>
         </div>
@@ -299,6 +349,9 @@ export function SplitPage<T extends { id: string }>({
     if (!detailCfg || !selectedItem) {
       return (
         <div className="state-box" style={{ margin: 'auto' }}>
+          <div className="state-box-ico">
+            <Icon name="info" size={20} />
+          </div>
           <h4>Select a {pluralLabel.toLowerCase().slice(0, -1)}</h4>
           <p>Choose a record from the list to inspect its details and follow-ups.</p>
         </div>
@@ -332,7 +385,9 @@ export function SplitPage<T extends { id: string }>({
           ))}
         </div>
         <div className={`sheet-body-scroll ${phone ? '' : 'desktop-body-scroll'} sp-detail-body`}>
-          <div className="sp-content">{detailCfg.body(activeDTab)}</div>
+          <div key={`${selectedItem.id}-${activeDTab}`} className="sp-content list-fade">
+            {detailCfg.body(activeDTab)}
+          </div>
         </div>
         {detailCfg.foot && (
           <div className={`sheet-sticky-footer ${phone ? 'sp-detail-foot' : 'desktop-drawer-footer'}`}>
@@ -376,7 +431,7 @@ export function SplitPage<T extends { id: string }>({
   return (
     <>
       {phone ? (
-        <section className="sp sp-phone" data-sp={pageKey}>
+        <section ref={rootRef} className="sp sp-phone" data-sp={pageKey}>
           <div className="mobile-app-header">
             <div className="app-brand-left">
               <div className="brand-icon-box">
@@ -440,7 +495,7 @@ export function SplitPage<T extends { id: string }>({
           </div>
         </section>
       ) : (
-        <section className="sp sp-desk desktop-workspace-split has-open-detail" data-sp={pageKey}>
+        <section ref={rootRef} className="sp sp-desk desktop-workspace-split has-open-detail" data-sp={pageKey}>
           <div className="desktop-table-container">
             <div className="desktop-compact-list-view">
               <div className="compact-list-header">

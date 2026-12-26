@@ -8,11 +8,13 @@ import { WizardModal, type WizardStep } from '@/components/shared/WizardModal';
 import { FollowUpModal } from '@/components/shared/FollowUpModal';
 import { AssignSheet } from '@/components/shared/AssignSheet';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
+import { AiEmailModal } from '@/components/shared/AiEmailModal';
 import { Icon } from '@/lib/icons';
 import {
   addLeadFollowUp,
   addLeadNote,
   budgetText,
+  formatDisplayDate,
   initials,
   leadJourney,
   matchPropertiesForLead,
@@ -115,14 +117,17 @@ function toFormValues(l: Lead) {
 function LeadsContent() {
   const { showToast } = useShell();
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [loading, setLoading] = useState(true);
   const [wizard, setWizard] = useState<{ open: boolean; mode: 'add' | 'edit'; record: Lead | null }>({ open: false, mode: 'add', record: null });
   const [followUpTarget, setFollowUpTarget] = useState<Lead | null>(null);
   const [assignTarget, setAssignTarget] = useState<Lead | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Lead | null>(null);
+  const [aiEmailTarget, setAiEmailTarget] = useState<Lead | null>(null);
   const [openReasons, setOpenReasons] = useState<Record<string, boolean>>({});
 
   const reload = useCallback(() => {
     setLeads(readLeads());
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -181,6 +186,7 @@ function LeadsContent() {
         searchPlaceholder="Search name, phone, location, BHK..."
         subtitle={(items) => `${plural(items.length, 'lead')} · ${items.filter((i) => i.status === 'hot').length} hot`}
         items={leads}
+        loading={loading}
         onAdd={() => setWizard({ open: true, mode: 'add', record: null })}
         onCallRow={(lead) => {
           if (lead.phone) window.location.href = `tel:${lead.phone.replace(/\s+/g, '')}`;
@@ -303,7 +309,13 @@ function LeadsContent() {
                   ))
                 ) : (
                   <DetailCard icon="building" title="Properties Match">
-                    <p className="sp-none">No exact property matches yet. Update location or budget requirements to see matches.</p>
+                    <div className="state-box state-box-compact">
+                      <div className="state-box-ico">
+                        <Icon name="building" size={18} />
+                      </div>
+                      <h4>No exact property matches yet</h4>
+                      <p>Update location or budget requirements to see matches.</p>
+                    </div>
                   </DetailCard>
                 );
               }
@@ -368,6 +380,7 @@ function LeadsContent() {
                         ['City', i.city],
                         ['Lead Source', i.source],
                         ['Assigned Advisor', i.assignedToName || 'Unassigned'],
+                        ['Created On', formatDisplayDate(i.createdAt)],
                       ]}
                     />
                   </DetailCard>
@@ -409,6 +422,7 @@ function LeadsContent() {
         }}
         rowMenu={(i) =>
           [
+            { key: 'ai_email', label: 'AI Email', icon: 'sparkles' },
             { key: 'hot', label: 'Mark as Hot', icon: 'sparkles' },
             { key: 'site_visit', label: 'Schedule Site Visit', icon: 'calendar' },
             { key: 'converted', label: 'Mark Converted', icon: 'checkCircle' },
@@ -418,6 +432,7 @@ function LeadsContent() {
           ].filter((m) => m.key !== i.status)
         }
         onRowMenu={(key, lead) => {
+          if (key === 'ai_email') return setAiEmailTarget(lead);
           if (key === 'hot' || key === 'site_visit' || key === 'converted') return setStage(lead, key);
           if (key === 'assign') return setAssignTarget(lead);
           if (key === 'edit') return setWizard({ open: true, mode: 'edit', record: lead });
@@ -489,6 +504,20 @@ function LeadsContent() {
           showToast('Lead deleted.');
         }}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <AiEmailModal
+        open={!!aiEmailTarget}
+        lead={aiEmailTarget}
+        onClose={() => setAiEmailTarget(null)}
+        onSent={({ toEmail, subject }) => {
+          if (aiEmailTarget) {
+            addLeadNote(aiEmailTarget, `AI Email sent to ${toEmail}: "${subject}"`);
+            reload();
+          }
+          setAiEmailTarget(null);
+          showToast(`Email sent to ${toEmail}.`);
+        }}
       />
     </>
   );

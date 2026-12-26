@@ -33,10 +33,11 @@ export const NAV: NavGroup[] = [
   {
     title: 'Management',
     items: [
-      { key: 'follow-ups', label: 'Follow-ups', href: '/follow-ups', icon: 'clock', kind: 'soon' },
-      { key: 'documents', label: 'Documents & RERA', href: '/documents', icon: 'note', kind: 'soon' },
-      { key: 'reports', label: 'Reports', href: '/reports', icon: 'chart', kind: 'soon' },
-      { key: 'staff', label: 'Staff', href: '/staff', icon: 'users', kind: 'soon' },
+      { key: 'follow-ups', label: 'Follow-ups', href: '/follow-ups', icon: 'clock', kind: 'page' },
+      { key: 'sequences', label: 'Sequences', href: '/sequences', icon: 'mail', kind: 'page' },
+      { key: 'documents', label: 'Documents & RERA', href: '/documents', icon: 'note', kind: 'page' },
+      { key: 'reports', label: 'Reports', href: '/reports', icon: 'chart', kind: 'page' },
+      { key: 'staff', label: 'Staff', href: '/staff', icon: 'users', kind: 'page' },
     ],
   },
   {

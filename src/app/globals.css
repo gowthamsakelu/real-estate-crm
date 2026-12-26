@@ -18,3 +18,358 @@ html, body, * {
   width: 0 !important;
   height: 0 !important;
 }
+
+/* ==========================================================================
+   Visual Polish: Typography, Hierarchy, States, Wrapping & Transitions
+   ========================================================================== */
+
+/* Names must not truncate early; badges can wrap cleanly below */
+.sp-row .row-name-line {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 6px;
+}
+
+.sp-row .row-name-line .card-title {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.3;
+}
+
+/* Clearer difference between field labels and values */
+.sp-grid2 dt,
+.sp-stat-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #64748B;
+  text-transform: uppercase;
+}
+
+.sp-grid2 dd {
+  margin: 3px 0 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #0F172A;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+/* Subtle hover, selected, focus and pressed states + smooth transitions */
+.sp-row {
+  transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1),
+              transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sp-row:hover:not(.active) {
+  background-color: #F8FAFC;
+  border-color: #CBD5E1;
+}
+
+.sp-row:active {
+  transform: scale(0.992);
+}
+
+.sp-row:focus-visible,
+.compact-tab-btn:focus-visible,
+.sheet-tab-btn:focus-visible,
+.tab-pill:focus-visible,
+.card-circle-action-btn:focus-visible,
+.quick-action-col-btn:focus-visible,
+.btn-confirm-booking:focus-visible {
+  outline: 2px solid #2563EB;
+  outline-offset: 2px;
+}
+
+.compact-tab-btn,
+.sheet-tab-btn,
+.tab-pill {
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+}
+
+.compact-tab-btn:active,
+.sheet-tab-btn:active,
+.tab-pill:active,
+.card-circle-action-btn:active,
+.quick-action-col-btn:active,
+.btn-confirm-booking:active {
+  transform: scale(0.97);
+}
+
+/* Consistent card radius and subtle elevation */
+.details-section-card {
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.state-box-compact {
+  padding: 24px 16px;
+}
+
+/* ==========================================================================
+   AI Emailer, Rich Text Editor & Sequences Add-on
+   ========================================================================== */
+.addon-gate-card {
+  padding: 20px;
+}
+
+.addon-lock-hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.addon-lock-badge {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: #EFF6FF;
+  color: #2563EB;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.addon-lock-hero h3 {
+  margin: 0 0 4px;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #0F172A;
+}
+
+.addon-lock-hero p {
+  margin: 0;
+  font-size: 13px;
+  color: #64748B;
+  line-height: 1.5;
+}
+
+.addon-auth-form {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.addon-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.addon-error-text {
+  margin: 0;
+  font-size: 12.5px;
+  color: #DC2626;
+  font-weight: 600;
+}
+
+.email-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.email-subject-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.email-tpl-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.email-tpl-select {
+  height: 28px;
+  font-size: 12px;
+  border: 1px solid #CBD5E1;
+  border-radius: 8px;
+  padding: 0 8px;
+  background: #FFFFFF;
+  color: #0F172A;
+}
+
+.email-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px 10px 0 0;
+}
+
+.email-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.email-tool-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #334155;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.email-tool-btn:hover:not(:disabled) {
+  background: #E2E8F0;
+  color: #0F172A;
+}
+
+.email-mini-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+
+.email-mini-btn.is-active {
+  background: #EFF6FF;
+  border-color: #2563EB;
+  color: #2563EB;
+}
+
+.email-inline-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 8px;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+}
+
+.email-inline-bar input {
+  flex: 1;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid #CBD5E1;
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.email-var-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: #F8FAFC;
+  border-left: 1px solid #E2E8F0;
+  border-right: 1px solid #E2E8F0;
+}
+
+.email-var-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748B;
+  text-transform: uppercase;
+}
+
+.email-var-chip {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #2563EB;
+  background: #EFF6FF;
+  border: 1px solid #BFDBFE;
+  border-radius: 999px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.email-editable {
+  min-height: 170px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 12px;
+  border: 1px solid #E2E8F0;
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  background: #FFFFFF;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #0F172A;
+  outline: none;
+}
+
+.email-editable:focus {
+  border-color: #2563EB;
+}
+
+.email-preview-box {
+  border: 1px solid #E2E8F0;
+  border-radius: 0 0 10px 10px;
+  background: #FFFFFF;
+  overflow: hidden;
+}
+
+.email-preview-meta {
+  padding: 6px 12px;
+  background: #F8FAFC;
+  border-bottom: 1px solid #E2E8F0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #64748B;
+}
+
+.email-preview-html {
+  padding: 14px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: #0F172A;
+  min-height: 150px;
+}
+
+.email-attach-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.email-attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #F1F5F9;
+  font-size: 12px;
+  color: #0F172A;
+}
+
+.email-attach-chip small {
+  color: #64748B;
+}
+
+.email-attach-chip button {
+  border: none;
+  background: transparent;
+  color: #64748B;
+  cursor: pointer;
+  display: inline-flex;
+  padding: 0;
+}

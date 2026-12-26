@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { Icon } from '@/lib/icons';
-import type { JourneyStep } from '@/lib/lead-store';
+import { formatDisplayDate, type JourneyStep } from '@/lib/lead-store';
 
 const PILLS: Record<string, string> = {
   active: 'status-paid',
@@ -107,10 +107,14 @@ export function HighlightsCard({ items = [], title = 'Highlights' }: { items?: s
   const rows = items.filter(Boolean);
   if (!rows.length) return null;
   return (
-    <section className="short-details-card">
-      <div className="short-details-header">
-        <Icon name="star" size={15} />
-        <span>{title}</span>
+    <section className="details-section-card">
+      <div className="details-section-header">
+        <div className="section-header-left">
+          <div className="section-icon-circle blue-circle">
+            <Icon name="star" size={16} />
+          </div>
+          <h3>{title}</h3>
+        </div>
       </div>
       <ul className="ie-list cols">
         {rows.map((t, i) => (
@@ -180,14 +184,22 @@ const STEP_ICON: Record<string, string> = { call: 'phone', whatsapp: 'whatsapp',
 
 export function LeadJourney({ steps }: { steps: JourneyStep[] }) {
   if (!steps.length) {
-    return <p style={{ fontSize: 13, color: '#94A3B8', textAlign: 'center', padding: '16px 0' }}>No journey follow-ups recorded yet.</p>;
+    return (
+      <div className="state-box state-box-compact">
+        <div className="state-box-ico">
+          <Icon name="clock" size={18} />
+        </div>
+        <h4>No follow-ups recorded</h4>
+        <p>Log a call, note, or scheduled follow-up to track activity.</p>
+      </div>
+    );
   }
   return (
     <div className="journey-list">
       {steps.map((step, idx) => (
         <div className="journey-item" key={step._id || `${step.date}-${step.time}-${idx}`}>
           <div className="journey-time-col">
-            <span className="journey-date">{step.date}</span>
+            <span className="journey-date">{formatDisplayDate(step.date)}</span>
             <span className="journey-time">{step.time}</span>
           </div>
           <div className="journey-track-col">

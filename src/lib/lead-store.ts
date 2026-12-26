@@ -294,7 +294,7 @@ export function saveLead(payload: Omit<Lead, 'id' | 'createdAt' | 'flow' | 'assi
     createdAt: new Date().toISOString(),
     flow: [
       {
-        date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+        date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
         time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
         type: 'note',
         iconBg: 'icon-blue',
@@ -335,7 +335,7 @@ export function addLeadFollowUp(
   const d = new Date(`${entry.date}T${entry.time}:00`);
   const step: JourneyStep = {
     _id: `fu-${Date.now()}`,
-    date: isNaN(d.getTime()) ? entry.date : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+    date: isNaN(d.getTime()) ? entry.date : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
     time: isNaN(d.getTime()) ? entry.time : d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
     type: meta.type,
     iconBg: meta.iconBg,
@@ -353,7 +353,7 @@ export function addLeadNote(lead: Lead, text: string): JourneyStep {
   const now = new Date();
   const step: JourneyStep = {
     _id: `note-${Date.now()}`,
-    date: now.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+    date: now.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
     time: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
     type: 'note',
     iconBg: 'icon-blue',
@@ -550,4 +550,17 @@ export function leadJourney(lead: Lead): JourneyStep[] {
     .filter((f) => f.leadId === lead.id || (phoneKey(lead.phone) && f.phone === phoneKey(lead.phone)))
     .map((f) => f.step);
   return [...saved, ...(lead.flow || [])];
+}
+
+export function formatDisplayDate(input?: string | null, defaultYear = 2026): string {
+  if (!input) return '—';
+  const trimmed = String(input).trim();
+  if (!trimmed) return '—';
+  if (/^\d{1,2}\s+[A-Za-z]{3}\s+\d{4}$/.test(trimmed)) return trimmed;
+  if (/^\d{1,2}\s+[A-Za-z]{3}$/.test(trimmed)) return `${trimmed} ${defaultYear}`;
+  const d = new Date(trimmed);
+  if (!isNaN(d.getTime())) {
+    return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+  return trimmed;
 }
