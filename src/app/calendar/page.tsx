@@ -1,859 +1,591 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useShell } from '@/components/shared/AppShell';
-import { DetailCard, DetailGrid, DetailHeader, OverviewCard, Pill } from '@/components/shared/PageUi';
+import { DetailCard, DetailGrid, DetailHeader, EmptyState, OverviewCard, Pill, PillGroup, RecordList } from '@/components/shared/PageUi';
+import { DetailSheet } from '@/components/shared/SplitPage';
+import { useStoreVersion } from '@/components/shared/useStoreVersion';
+import { callPhone, openWhatsApp } from '@/lib/contact';
+import { DEAL_STAGE_MAP, readDeals, saveDeal, type DealItem } from '@/lib/deal-store';
+import { readFollowUpItems, type FollowUpItem } from '@/lib/followup-store';
+import { isoDate, shortDate, shortDateTime } from '@/lib/format';
 import { Icon } from '@/lib/icons';
-import { initials, moneyShort, readLeads } from '@/lib/lead-store';
-import { DEAL_STAGE_MAP, readDeals, saveDeal } from '@/lib/deal-store';
-import {
-  INTEREST_PILL,
-  patchVisit,
-  readVisits,
-  VISIT_STATUS_PILL,
-  type InterestTemp,
-  type SiteVisitItem,
-  type VisitHistoryItem,
-} from '@/lib/site-visit-store';
+import { initials, moneyShort, plural } from '@/lib/lead-store';
+import { INTEREST_PILL, readVisits, VISIT_STATUS_PILL, type SiteVisitItem } from '@/lib/site-visit-store';
 
-type CalCategory = 'all' | 'site-visits' | 'follow-ups' | 'deals';
-type DetailTab = 'overview' | 'shown' | 'feedback' | 'activity';
-
-interface CalShownUnit {
-  unit: string;
-  price: string;
-  response: 'Liked' | 'Maybe' | 'Rejected';
-  brochure: 'Shared' | 'Pending';
-}
+type EventKind = 'site-visits' | 'follow-ups' | 'deals';
 
 interface CalEvent {
   id: string;
-  visitId?: string;
+  kind: EventKind;
   date: string;
   time: string;
-  category: Exclude<CalCategory, 'all'>;
   title: string;
   subtitle: string;
-  personName: string;
+  person: string;
   phone: string;
-  email: string;
-  location: string;
   advisor: string;
-  source: string;
-  channelPartner: string;
-  visitorsCount: number;
-  statusLabel: string;
-  statusPill: string;
-  budget: string;
-  bhk: string;
-  purpose: string;
-  timeline: string;
-  pickupNeeded: boolean;
-  pickupAddress: string;
-  pickupTime: string;
-  driver: string;
-  vehicle: string;
-  shownUnits: CalShownUnit[];
-  interest: InterestTemp;
-  rating: number;
-  liked: string;
-  objection: string;
-  remarks: string;
-  nextAction: string;
-  nextActionDate: string;
-  nextActionOwner: string;
-  history: VisitHistoryItem[];
-  files: { label: string; status: string; meta: string }[];
-  targetHref: string;
+  status: { kind: string; label: string };
+  href: string;
+  visit?: SiteVisitItem;
+  followUp?: FollowUpItem;
+  deal?: DealItem;
 }
 
-const GRID_DAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+const GRID_DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const parseYmd = (s: string) => new Date(`${s}T00:00:00`);
-
-function monthWeeks(year: number, month: number): Date[][] {
-  const first = new Date(year, month, 1);
-  const start = new Date(first);
-  start.setDate(1 - first.getDay());
-  const weeks: Date[][] = [];
-  const cur = new Date(start);
-  for (let w = 0; w < 6; w++) {
-    const row: Date[] = [];
-    for (let d = 0; d < 7; d++) {
-      row.push(new Date(cur));
-      cur.setDate(cur.getDate() + 1);
-    }
-    weeks.push(row);
-  }
-  return weeks;
-}
-
-const CAT_META: Record<Exclude<CalCategory, 'all'>, { label: string; icon: string; iconBox: string }> = {
-  'site-visits': { label: 'Site Visits', icon: 'pin', iconBox: 'item-icon-camera' },
-  'follow-ups': { label: 'Follow-ups', icon: 'clock', iconBox: 'item-icon-raft' },
-  deals: { label: 'Deal Closings', icon: 'briefcase', iconBox: 'item-icon-bed' },
+const KIND: Record<EventKind, { icon: string; iconBox: string }> = {
+  'site-visits': { icon: 'pin', iconBox: 'item-icon-camera' },
+  'follow-ups': { icon: 'clock', iconBox: 'item-icon-raft' },
+  deals: { icon: 'briefcase', iconBox: 'item-icon-bed' },
 };
 
-function visitToEvent(v: SiteVisitItem): CalEvent {
-  return {
-    id: `cal-sv-${v.id}`,
-    visitId: v.id,
+/** Deals sit on the day they closed, or on the day they are expected to. */
+const dealDay = (d: DealItem) => d.closedOn || d.expectedCloseDate || '';
+
+const FOLLOW_UP_ICON: Record<FollowUpItem['type'], string> = { Call: 'phone', WhatsApp: 'whatsapp', Email: 'mail', Meeting: 'users' };
+
+const FILTERS: { key: 'all' | EventKind; label: string }[] = [
+  { key: 'all', label: 'All' },
+  { key: 'site-visits', label: 'Site Visits' },
+  { key: 'follow-ups', label: 'Follow-ups' },
+  { key: 'deals', label: 'Closings' },
+];
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const parseDay = (s: string) => new Date(`${s}T00:00:00`);
+
+/** Six weeks of days, starting on the Sunday on or before the 1st. */
+function monthDays(year: number, month: number): Date[] {
+  const start = 1 - new Date(year, month, 1).getDay();
+  return Array.from({ length: 42 }, (_, i) => new Date(year, month, start + i));
+}
+
+/** "11:00 AM" sorts after "09:30 AM" and before "02:15 PM". Events without a time come first. */
+function minutes(time: string): number {
+  const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i.exec(time.trim());
+  if (!m) return -1;
+  return (m[3] ? (Number(m[1]) % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0) : Number(m[1])) * 60 + Number(m[2]);
+}
+
+function readEvents(): CalEvent[] {
+  const visits = readVisits().map((v): CalEvent => ({
+    id: `visit-${v.id}`,
+    kind: 'site-visits',
     date: v.visitDate,
     time: v.visitTime,
-    category: 'site-visits',
-    title: `${v.buyerName} — Site Visit`,
+    title: v.buyerName,
     subtitle: v.projectOrUnit,
-    personName: v.buyerName,
+    person: v.buyerName,
     phone: v.buyerPhone,
-    email: v.buyerEmail,
-    location: v.location,
     advisor: v.assignedAgent,
-    source: v.leadSource,
-    channelPartner: v.channelPartner || 'None',
-    visitorsCount: v.visitorsCount || 1,
-    statusLabel: v.status,
-    statusPill: VISIT_STATUS_PILL[v.status],
-    budget: v.budget,
-    bhk: v.bhk,
-    purpose: v.purpose,
-    timeline: v.purchaseTimeline,
-    pickupNeeded: v.pickupNeeded,
-    pickupAddress: v.pickupAddress,
-    pickupTime: v.pickupTime,
-    driver: v.driverName,
-    vehicle: v.vehicleInfo,
-    shownUnits: v.propertiesShown.map((p) => ({
-      unit: p.unit || p.name,
-      price: v.budget.split('–')[0]?.trim() || '—',
-      response: p.reaction,
-      brochure: v.docs.some((d) => d.label.toLowerCase().includes('brochure') && d.status === 'Shared') ? 'Shared' : 'Pending',
-    })),
-    interest: v.interestTag || 'Warm',
-    rating: v.rating || 4,
-    liked: v.likedPoints || '',
-    objection: v.objections || '',
-    remarks: v.agentRemarks || '',
-    nextAction: v.nextAction,
-    nextActionDate: v.nextFollowUpDate,
-    nextActionOwner: v.followUpOwner,
-    history: v.history || [],
-    files: v.docs.filter((d) => !d.label.toLowerCase().includes('brochure')),
-    targetHref: `/site-visits?selected=${encodeURIComponent(v.id)}`,
-  };
+    status: { kind: VISIT_STATUS_PILL[v.status], label: v.status },
+    href: `/site-visits?selected=${encodeURIComponent(v.id)}`,
+    visit: v,
+  }));
+  const followUps = readFollowUpItems()
+    .filter((f) => f.bucket !== 'completed')
+    .map((f): CalEvent => ({
+      id: `followup-${f.id}`,
+      kind: 'follow-ups',
+      date: f.dueDate,
+      time: f.dueTime,
+      title: `${f.type}: ${f.buyerName}`,
+      subtitle: f.project,
+      person: f.buyerName,
+      phone: f.buyerPhone,
+      advisor: f.assignedAgent,
+      status: f.bucket === 'overdue' ? { kind: 'hot', label: 'Overdue' } : { kind: 'warm', label: f.bucket === 'today' ? 'Due' : 'Upcoming' },
+      href: `/follow-ups?selected=${encodeURIComponent(f.id)}`,
+      followUp: f,
+    }));
+  const deals = readDeals()
+    .filter((d) => d.stage !== 'lost' && /^\d{4}-\d{2}-\d{2}$/.test(dealDay(d)))
+    .map((d): CalEvent => ({
+      id: `deal-${d.id}`,
+      kind: 'deals',
+      date: dealDay(d),
+      time: '',
+      title: d.title,
+      subtitle: `${d.clientName}, ${moneyShort(d.dealValue)}`,
+      person: d.clientName,
+      phone: d.clientPhone,
+      advisor: d.advisorName,
+      status: { kind: DEAL_STAGE_MAP[d.stage].pill, label: DEAL_STAGE_MAP[d.stage].label },
+      href: `/deals?selected=${encodeURIComponent(d.id)}`,
+      deal: d,
+    }));
+  return [...visits, ...followUps, ...deals].sort((a, b) => a.date.localeCompare(b.date) || minutes(a.time) - minutes(b.time));
+}
+
+/** Project and unit are stored in one field, for example "Bayview Residences · Flat 1402 (3 BHK)". */
+function splitPlace(text: string, fallbackUnit: string) {
+  const [project, unit] = text.split('·').map((s) => s.trim());
+  return { project: project || text, unit: unit || fallbackUnit };
+}
+
+function VisitDetail({ visit: v, tab }: { visit: SiteVisitItem; tab: string }) {
+  if (tab === 'feedback') {
+    return (
+      <>
+        <DetailCard icon="star" title="Feedback" right={v.interestTag && <Pill kind={INTEREST_PILL[v.interestTag]} label={v.interestTag} />}>
+          {v.rating || v.likedPoints || v.objections ? (
+            <DetailGrid
+              pairs={[
+                ['Rating', v.rating ? `${v.rating} / 5` : ''],
+                ['What They Liked', v.likedPoints],
+                ['Objections', v.objections],
+              ]}
+            />
+          ) : (
+            <p className="sp-none">No feedback recorded yet.</p>
+          )}
+        </DetailCard>
+        <OverviewCard text={v.agentRemarks} title="Agent remarks" />
+        <DetailCard icon="building" title="Properties shown">
+          <RecordList
+            empty="No properties recorded for this visit yet."
+            rows={v.propertiesShown.map((p) => ({
+              id: p.id,
+              icon: 'building',
+              title: p.name,
+              sub: p.unit,
+              right: <Pill kind={p.reaction === 'Liked' ? 'active' : p.reaction === 'Maybe' ? 'warm' : 'draft'} label={p.reaction} />,
+            }))}
+          />
+        </DetailCard>
+      </>
+    );
+  }
+  if (tab === 'activity') {
+    return (
+      <>
+        <DetailCard icon="note" title="Documents">
+          <RecordList
+            empty="No photos, forms or brochures yet."
+            rows={v.docs.map((d) => ({ id: d.label, icon: 'note', title: d.label, sub: d.meta, right: <Pill kind={d.status === 'Pending' ? 'warm' : 'active'} label={d.status} /> }))}
+          />
+        </DetailCard>
+        <DetailCard icon="clock" title="History">
+          <RecordList empty="No activity recorded yet." rows={(v.history || []).map((h) => ({ id: h.id, icon: 'clock', title: h.title, sub: `${h.dateTime}, by ${h.by}`, note: h.desc }))} />
+        </DetailCard>
+      </>
+    );
+  }
+  return (
+    <>
+      <DetailCard icon="pin" title="Visit">
+        <DetailGrid
+          pairs={[
+            ['Property', v.projectOrUnit],
+            ['Location', v.location],
+            ['Visitors', plural(v.visitorsCount || 1, 'person', 'people')],
+            ['Assigned Agent', v.assignedAgent],
+            ['Lead Source', v.leadSource],
+            ['Channel Partner', v.channelPartner],
+          ]}
+        />
+      </DetailCard>
+      <DetailCard icon="building" title="Requirements">
+        <DetailGrid
+          pairs={[
+            ['Budget', v.budget],
+            ['Configuration', v.bhk],
+            ['Purpose', v.purpose],
+            ['Purchase Timeline', v.purchaseTimeline],
+          ]}
+        />
+      </DetailCard>
+      {v.pickupNeeded && (
+        <DetailCard icon="car" title="Pickup">
+          <DetailGrid
+            pairs={[
+              ['Address', v.pickupAddress],
+              ['Time', v.pickupTime],
+              ['Driver', v.driverName],
+              ['Vehicle', v.vehicleInfo],
+            ]}
+          />
+        </DetailCard>
+      )}
+      <DetailCard icon="clock" title="Next step">
+        <DetailGrid
+          pairs={[
+            ['Action', v.nextAction],
+            ['Date', v.nextFollowUpDate],
+            ['Owner', v.followUpOwner],
+          ]}
+        />
+      </DetailCard>
+    </>
+  );
+}
+
+function FollowUpDetail({ followUp: f }: { followUp: FollowUpItem }) {
+  const last = f.conversations[0];
+  return (
+    <>
+      <DetailCard icon="clock" title="Follow-up">
+        <DetailGrid
+          pairs={[
+            ['Type', f.type],
+            ['Due', shortDateTime(f.dueDate, f.dueTime)],
+            ['Priority', f.priority],
+            ['Assigned Agent', f.assignedAgent],
+            ['Interested In', f.interestedProperty],
+            ['Budget', f.budget],
+          ]}
+        />
+      </DetailCard>
+      {last && (
+        <DetailCard icon="message" title="Last conversation">
+          <RecordList empty="" rows={[{ id: 'last', title: last.title, sub: `${last.date}, ${last.time}`, note: last.desc }]} />
+        </DetailCard>
+      )}
+    </>
+  );
+}
+
+function DealDetail({ deal: d }: { deal: DealItem }) {
+  return (
+    <>
+      <DetailCard icon="briefcase" title="Deal">
+        <DetailGrid
+          pairs={[
+            ['Property', d.propertyTitle],
+            ['Location', d.location],
+            ['Deal Value', moneyShort(d.dealValue)],
+            ['Received', moneyShort(d.receivedAmount)],
+            [d.closedOn ? 'Closed on' : 'Expected closing', shortDate(dealDay(d))],
+            ['Advisor', d.advisorName],
+          ]}
+        />
+      </DetailCard>
+      <OverviewCard text={d.notes} title="Notes" />
+    </>
+  );
 }
 
 export default function CalendarPage() {
   const router = useRouter();
-  const { layout, globalSearch, setAddButton, showToast } = useShell();
+  const { layout, setAddButton, setHeaderLine, showToast } = useShell();
   const phone = layout === 'mobile';
+  const version = useStoreVersion();
 
-  const [year, setYear] = useState(2026);
-  const [month, setMonth] = useState(11);
-  const [selectedDate, setSelectedDate] = useState('2026-12-28');
-  const [category, setCategory] = useState<CalCategory>('all');
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [events, setEvents] = useState<CalEvent[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [detailTab, setDetailTab] = useState<DetailTab>('overview');
-  const [mobileOpen, setMobileOpen] = useState(false);
-
-  // Editable feedback draft for the selected event
-  const [fbDraft, setFbDraft] = useState<{
-    interest: InterestTemp;
-    rating: number;
-    liked: string;
-    objection: string;
-    remarks: string;
-  }>({ interest: 'Warm', rating: 4, liked: '', objection: '', remarks: '' });
-
+  // The build renders this page once, so today's date is only known after the page has loaded in the browser.
+  const [view, setView] = useState<{ year: number; month: number; day: string } | null>(null);
   useEffect(() => {
-    setAddButton('Schedule Visit', () => router.push('/site-visits'));
+    const now = new Date();
+    setView({ year: now.getFullYear(), month: now.getMonth(), day: isoDate(now) });
+  }, []);
+
+  const [filter, setFilter] = useState<'all' | EventKind>('all');
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [tab, setTab] = useState('overview');
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const agendaRef = useRef<HTMLDivElement>(null);
+
+  const events = useMemo(() => (version ? readEvents() : []), [version]);
+  const day = view?.day || '';
+
+  const dayRef = useRef(day);
+  dayRef.current = day;
+  useEffect(() => {
+    setAddButton('Schedule Visit', () => router.push(`/site-visits?date=${dayRef.current}`));
     return () => setAddButton(null, null);
   }, [router, setAddButton]);
 
-  const loadAllEvents = useCallback(() => {
-    const visits = readVisits().map(visitToEvent);
+  const monthPrefix = view ? `${view.year}-${pad(view.month + 1)}` : '';
+  const monthEvents = useMemo(() => events.filter((e) => e.date.startsWith(monthPrefix)), [events, monthPrefix]);
+  const shown = filter === 'all' ? monthEvents : monthEvents.filter((e) => e.kind === filter);
 
-    const deals = readDeals()
-      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.expectedCloseDate || ''))
-      .map((d): CalEvent => {
-        const st = DEAL_STAGE_MAP[d.stage] || DEAL_STAGE_MAP.negotiation;
-        return {
-          id: `cal-dl-${d.id}`,
-          date: d.expectedCloseDate,
-          time: '04:00 PM',
-          category: 'deals',
-          title: `${d.title} (${moneyShort(d.dealValue)})`,
-          subtitle: `${d.clientName} · ${d.propertyTitle}`,
-          personName: d.clientName,
-          phone: d.clientPhone,
-          email: d.clientEmail,
-          location: d.location,
-          advisor: d.advisorName,
-          source: d.source || 'Direct',
-          channelPartner: 'None',
-          visitorsCount: 2,
-          statusLabel: st.label,
-          statusPill: st.pill,
-          budget: d.buyerBudget || moneyShort(d.dealValue),
-          bhk: d.unitNumber || d.propertyType,
-          purpose: 'Own Use',
-          timeline: d.expectedCloseDate,
-          pickupNeeded: false,
-          pickupAddress: '—',
-          pickupTime: '—',
-          driver: '—',
-          vehicle: '—',
-          shownUnits: [{ unit: d.unitNumber || d.propertyTitle, price: moneyShort(d.dealValue), response: 'Liked', brochure: 'Shared' }],
-          interest: 'Hot',
-          rating: 5,
-          liked: d.buyerRequirements || d.notes,
-          objection: 'None',
-          remarks: d.notes,
-          nextAction: d.nextFollowUp || 'Agreement Closure',
-          nextActionDate: d.expectedCloseDate,
-          nextActionOwner: d.advisorName,
-          history: [{ id: 'dl-h1', dateTime: d.expectedCloseDate, title: `Deal Stage: ${st.label}`, desc: d.notes, by: d.advisorName }],
-          files: [{ label: 'Booking Form & Agreement', status: 'Uploaded', meta: d.paymentMode || 'Deal Docs' }],
-          targetHref: `/deals?selected=${encodeURIComponent(d.id)}`,
-        };
-      });
+  const byDay = new Map<string, CalEvent[]>();
+  shown.forEach((e) => byDay.set(e.date, [...(byDay.get(e.date) || []), e]));
 
-    const followUps: CalEvent[] = readLeads()
-      .filter((l) => l.status === 'hot' || l.status === 'warm')
-      .slice(0, 3)
-      .map((l, idx): CalEvent => ({
-        id: `cal-fu-${l.id}`,
-        date: `2026-12-${27 + idx}`,
-        time: `${10 + idx}:30 AM`,
-        category: 'follow-ups',
-        title: `Follow-up: ${l.name}`,
-        subtitle: `${l.configuration} ${l.propertyType} · ${l.preferredLocation}`,
-        personName: l.name,
-        phone: l.phone,
-        email: l.email,
-        location: l.preferredLocation,
-        advisor: l.assignedToName || 'Unassigned',
-        source: l.source || 'Website',
-        channelPartner: 'None',
-        visitorsCount: 1,
-        statusLabel: l.status.toUpperCase(),
-        statusPill: l.status,
-        budget: l.budgetMax ? moneyShort(l.budgetMax) : '—',
-        bhk: l.configuration || l.propertyType,
-        purpose: l.interestType === 'Invest' ? 'Investment' : 'Own Use',
-        timeline: l.timeline || '1 - 3 months',
-        pickupNeeded: false,
-        pickupAddress: '—',
-        pickupTime: '—',
-        driver: '—',
-        vehicle: '—',
-        shownUnits: [],
-        interest: l.status === 'hot' ? 'Hot' : 'Warm',
-        rating: 4,
-        liked: l.notes,
-        objection: '—',
-        remarks: l.notes,
-        nextAction: 'Follow-up call & schedule site visit',
-        nextActionDate: `2026-12-${27 + idx}`,
-        nextActionOwner: l.assignedToName || 'Sales Advisor',
-        history: [{ id: `fu-h-${l.id}`, dateTime: `2026-12-${27 + idx}`, title: 'Follow-up Scheduled', desc: l.notes || 'Lead follow-up', by: l.assignedToName || 'CRM' }],
-        files: [],
-        targetHref: `/leads?selected=${encodeURIComponent(l.id)}`,
-      }));
-
-    setEvents([...visits, ...followUps, ...deals].sort((a, b) => a.date.localeCompare(b.date)));
-  }, []);
-
+  const headerLine = view ? `${MONTH_NAMES[view.month]} ${view.year}, ${plural(monthEvents.length, 'event')}` : '';
   useEffect(() => {
-    loadAllEvents();
-  }, [loadAllEvents]);
+    setHeaderLine(headerLine);
+    return () => setHeaderLine('');
+  }, [headerLine, setHeaderLine]);
 
-  const selectedEvent = useMemo(() => events.find((e) => e.id === activeId) || null, [events, activeId]);
+  // The desktop pane opens on the next event from today, then follows the list.
+  const selected = shown.find((e) => e.id === activeId) || (phone ? null : shown.find((e) => e.date >= day) || shown[shown.length - 1] || null);
 
+  // Open the list at today, or at the next day with events, when the month is first shown.
+  const listReady = !!view && events.length > 0;
   useEffect(() => {
-    if (!selectedEvent) return;
-    setFbDraft({
-      interest: selectedEvent.interest,
-      rating: selectedEvent.rating,
-      liked: selectedEvent.liked,
-      objection: selectedEvent.objection,
-      remarks: selectedEvent.remarks,
-    });
-  }, [selectedEvent]);
+    const agenda = agendaRef.current;
+    if (!listReady || !agenda) return;
+    const next = Array.from(agenda.querySelectorAll<HTMLElement>('[data-day]')).find((el) => el.dataset.day! >= dayRef.current);
+    if (next && !phone) agenda.scrollTop = next.offsetTop - agenda.offsetTop;
+  }, [listReady, phone]);
 
-  const monthPrefix = `${year}-${pad(month + 1)}`;
-
-  const monthEvents = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
-    return events.filter((e) => {
-      if (!e.date.startsWith(monthPrefix)) return false;
-      if (q && !`${e.title} ${e.subtitle} ${e.advisor} ${e.location}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [events, monthPrefix, globalSearch]);
-
-  const filteredEvents = useMemo(
-    () => (category === 'all' ? monthEvents : monthEvents.filter((e) => e.category === category)),
-    [monthEvents, category]
-  );
-
-  const grouped = useMemo(() => {
-    const map = new Map<string, CalEvent[]>();
-    for (const ev of filteredEvents) {
-      const arr = map.get(ev.date) || [];
-      arr.push(ev);
-      map.set(ev.date, arr);
-    }
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [filteredEvents]);
-
-  const density = useMemo(() => {
-    const counts: Record<string, 'low' | 'med' | 'high'> = {};
-    const raw: Record<string, number> = {};
-    for (const ev of filteredEvents) raw[ev.date] = (raw[ev.date] || 0) + 1;
-    Object.entries(raw).forEach(([k, n]) => {
-      counts[k] = n >= 3 ? 'high' : n === 2 ? 'med' : 'low';
-    });
-    return counts;
-  }, [filteredEvents]);
+  if (!view) return <section className="sp" aria-busy="true" aria-label="Loading calendar" />;
 
   const shiftMonth = (delta: number) => {
-    const d = new Date(year, month + delta, 1);
-    setYear(d.getFullYear());
-    setMonth(d.getMonth());
+    const d = new Date(view.year, view.month + delta, 1);
+    setView({ year: d.getFullYear(), month: d.getMonth(), day: isoDate(d) });
   };
 
-  const todayStr = ymd(new Date());
-  const weeks = useMemo(() => monthWeeks(year, month), [year, month]);
-
-  const counts = {
-    all: monthEvents.length,
-    'site-visits': monthEvents.filter((e) => e.category === 'site-visits').length,
-    'follow-ups': monthEvents.filter((e) => e.category === 'follow-ups').length,
-    deals: monthEvents.filter((e) => e.category === 'deals').length,
+  const selectDay = (d: Date) => {
+    const key = isoDate(d);
+    setView({ year: d.getFullYear(), month: d.getMonth(), day: key });
+    setCollapsed((prev) => ({ ...prev, [key]: false }));
+    requestAnimationFrame(() => agendaRef.current?.querySelector(`[data-day="${key}"]`)?.scrollIntoView({ block: 'nearest' }));
   };
 
-  const handleSaveFeedback = () => {
-    if (!selectedEvent) return;
-    if (selectedEvent.visitId) {
-      patchVisit(
-        selectedEvent.visitId,
-        {
-          interestTag: fbDraft.interest,
-          rating: fbDraft.rating,
-          likedPoints: fbDraft.liked,
-          objections: fbDraft.objection,
-          agentRemarks: fbDraft.remarks,
-        },
-        {
-          dateTime: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
-          title: 'Feedback Updated',
-          desc: `Marked ${fbDraft.interest} (${fbDraft.rating}/5). ${fbDraft.remarks}`.trim(),
-          by: selectedEvent.advisor,
-        }
-      );
-      loadAllEvents();
-    }
-    showToast('Feedback saved.');
+  const openEvent = (e: CalEvent) => {
+    setActiveId(e.id);
+    setTab('overview');
+    setView({ ...view, day: e.date });
+    if (phone) setMobileOpen(true);
   };
 
-  const handleConvertToDeal = () => {
-    if (!selectedEvent) return;
-    const projectPart = selectedEvent.subtitle.split('·')[0]?.trim() || selectedEvent.subtitle;
-    const unitPart = selectedEvent.subtitle.split('·')[1]?.trim() || selectedEvent.bhk;
+  const convertToDeal = (e: CalEvent) => {
+    const v = e.visit;
+    const f = e.followUp;
+    const place = splitPlace(v?.projectOrUnit || f?.interestedProperty || e.subtitle, v?.bhk || '');
     const created = saveDeal({
-      title: `${selectedEvent.personName} — ${projectPart}`,
-      clientName: selectedEvent.personName,
-      clientPhone: selectedEvent.phone,
-      clientEmail: selectedEvent.email,
-      source: selectedEvent.source,
-      nextFollowUp: selectedEvent.nextActionDate,
-      buyerBudget: selectedEvent.budget,
-      buyerRequirements: `${selectedEvent.bhk} · ${selectedEvent.purpose} · ${selectedEvent.location}`,
+      title: `${e.person}, ${place.project}`,
+      clientName: e.person,
+      clientPhone: e.phone,
+      clientEmail: v?.buyerEmail || f?.buyerEmail || '',
+      source: v?.leadSource || '',
+      nextFollowUp: v?.nextFollowUpDate || (f ? shortDateTime(f.dueDate, f.dueTime) : ''),
+      buyerBudget: v?.budget || f?.budget || '',
+      buyerRequirements: v ? [v.bhk, v.purpose, v.location].filter(Boolean).join(', ') : '',
       coApplicants: [],
-      projectName: projectPart,
-      tower: 'Tower A',
-      unitNumber: unitPart,
-      unitAvailability: 'Reserved',
-      propertyTitle: selectedEvent.subtitle,
-      location: selectedEvent.location,
-      propertyType: selectedEvent.bhk.toLowerCase().includes('villa') ? 'Villa' : 'Apartment',
+      projectName: place.project,
+      tower: '',
+      unitNumber: place.unit,
+      unitAvailability: 'Available',
+      propertyTitle: v?.projectOrUnit || f?.interestedProperty || e.subtitle,
+      location: v?.location || '',
+      propertyType: (v?.bhk || place.unit).toLowerCase().includes('villa') ? 'Villa' : 'Apartment',
       stage: 'negotiation',
       dealValue: 0,
       bookingAmount: 0,
       receivedAmount: 0,
       commissionAmount: 0,
-      advisorName: selectedEvent.advisor,
+      advisorName: e.advisor,
       expectedCloseDate: '',
-      paymentMode: 'TBD',
-      notes: fbDraft.remarks || selectedEvent.remarks,
+      paymentMode: '',
+      notes: v?.agentRemarks || '',
     });
-    showToast(`Converted to Deal ${created.id}.`);
+    showToast(`Deal ${created.id} created. Add its value and closing date.`);
     router.push(`/deals?selected=${encodeURIComponent(created.id)}`);
   };
 
-  const renderDetailPane = () => {
-    if (!selectedEvent) {
+  const renderDetail = () => {
+    if (!selected) {
       return (
-        <div className="sp-soon" style={{ margin: 'auto', padding: 24 }}>
-          <div className="state-box">
-            <div className="sp-soon-icon">
-              <Icon name="calendar" size={26} />
-            </div>
-            <h4>Coming soon</h4>
-            <p>Select an item on the left to view its site visit details.</p>
-          </div>
+        <div className="sp-detail-body">
+          <EmptyState icon="calendar" title="No event selected" text={shown.length ? 'Pick an event from the list to see its details.' : 'There is nothing on the calendar this month.'} />
         </div>
       );
     }
-
-    const brochures = selectedEvent.files.filter((f) => f.label.toLowerCase().includes('brochure'));
-    const visitFiles = selectedEvent.files.filter((f) => !f.label.toLowerCase().includes('brochure'));
-
+    const e = selected;
+    const tabs = e.visit
+      ? [
+          { key: 'overview', label: 'Overview' },
+          { key: 'feedback', label: 'Feedback' },
+          { key: 'activity', label: 'Activity & Files' },
+        ]
+      : [];
     return (
       <>
         <div className={phone ? 'sp-detail-head' : 'desktop-drawer-header-box sp-detail-head'}>
           <DetailHeader
-            avatar={initials(selectedEvent.personName)}
-            title={selectedEvent.personName}
+            avatar={initials(e.person)}
+            title={e.person}
             pill={
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Pill kind={selectedEvent.statusPill} label={selectedEvent.statusLabel} />
-                <Pill kind={INTEREST_PILL[selectedEvent.interest]} label={selectedEvent.interest} />
-              </span>
+              <PillGroup>
+                <Pill kind={e.status.kind} label={e.status.label} />
+              </PillGroup>
             }
-            subtitle={`${selectedEvent.phone || 'No phone'} · ${selectedEvent.subtitle}`}
+            subtitle={e.kind === 'deals' ? e.title : e.subtitle}
             chips={[
-              { icon: 'calendar', text: `${selectedEvent.date} · ${selectedEvent.time}` },
-              { icon: 'user', text: selectedEvent.advisor },
-              ...(selectedEvent.pickupNeeded ? [{ icon: 'pin', text: 'Pickup Requested' }] : []),
+              { icon: 'calendar', text: shortDateTime(e.date, e.time) },
+              { icon: 'phone', text: e.phone },
+              { icon: 'user', text: e.advisor },
             ]}
             onClose={phone ? () => setMobileOpen(false) : undefined}
           />
         </div>
-
-        <div className={`sheet-tabs-nav ${phone ? '' : 'desktop-tabs-nav'} sp-detail-tabs scroll-row`} role="tablist">
-          {([
-            ['overview', 'Overview'],
-            ['shown', `Properties Shown (${selectedEvent.shownUnits.length})`],
-            ['feedback', 'Feedback & Follow-up'],
-            ['activity', 'Activity & Files'],
-          ] as const).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={detailTab === key}
-              className={`sheet-tab-btn ${detailTab === key ? 'active' : ''}`}
-              onClick={() => setDetailTab(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
+        {tabs.length > 0 && (
+          <div className={`sheet-tabs-nav ${phone ? '' : 'desktop-tabs-nav'} sp-detail-tabs scroll-row`} role="tablist" aria-label="Visit sections">
+            {tabs.map((t) => (
+              <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={`sheet-tab-btn ${tab === t.key ? 'active' : ''}`} onClick={() => setTab(t.key)}>
+                {t.label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className={`sheet-body-scroll ${phone ? '' : 'desktop-body-scroll'} sp-detail-body`}>
-          <div className="sp-content">
-            {detailTab === 'overview' && (
-              <>
-                <DetailCard
-                  icon="pin"
-                  title="Visit Info"
-                  right={
-                    <button type="button" className="btn-edit-action" onClick={() => router.push(selectedEvent.targetHref)}>
-                      <Icon name="edit" size={14} /> Open
-                    </button>
-                  }
-                >
-                  <DetailGrid
-                    pairs={[
-                      ['Property / Unit', selectedEvent.subtitle],
-                      ['Assigned Agent', selectedEvent.advisor],
-                      ['Channel Partner', selectedEvent.channelPartner],
-                      ['Lead Source', selectedEvent.source],
-                      ['Number of Visitors', `${selectedEvent.visitorsCount} ${selectedEvent.visitorsCount === 1 ? 'Visitor' : 'Visitors'}`],
-                      ['Location', selectedEvent.location || '—'],
-                    ]}
-                  />
-                </DetailCard>
-                <DetailCard icon="building" title="Buyer Requirements">
-                  <DetailGrid
-                    pairs={[
-                      ['Budget', selectedEvent.budget],
-                      ['BHK / Configuration', selectedEvent.bhk],
-                      ['Preferred Location', selectedEvent.location || '—'],
-                      ['Purpose', selectedEvent.purpose],
-                      ['Purchase Timeline', selectedEvent.timeline],
-                    ]}
-                  />
-                </DetailCard>
-                {selectedEvent.pickupNeeded && (
-                  <DetailCard icon="pin" title="Pickup & Drop" right={<Pill kind="active" label="Pickup Scheduled" />}>
-                    <DetailGrid
-                      pairs={[
-                        ['Pickup Address', selectedEvent.pickupAddress],
-                        ['Pickup Time', selectedEvent.pickupTime],
-                        ['Driver', selectedEvent.driver],
-                        ['Vehicle', selectedEvent.vehicle],
-                      ]}
-                    />
-                  </DetailCard>
-                )}
-              </>
-            )}
-
-            {detailTab === 'shown' && (
-              <>
-                <DetailCard icon="layers" title="Properties Shown">
-                  {selectedEvent.shownUnits.length ? (
-                    <div className="sp-group">
-                      {selectedEvent.shownUnits.map((u, idx) => (
-                        <div key={idx} className="sp-linkrow">
-                          <span className="sp-tile sp-tile-sm">
-                            <Icon name="building" size={18} />
-                          </span>
-                          <div className="sp-linkrow-text">
-                            <b>{u.unit}</b>
-                            <small>{u.price}</small>
-                          </div>
-                          <div className="sp-linkrow-right">
-                            <Pill kind={u.response === 'Liked' ? 'active' : u.response === 'Maybe' ? 'warm' : 'hot'} label={u.response} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="sp-none">No properties shown recorded yet.</p>
-                  )}
-                </DetailCard>
-                <DetailCard icon="note" title="Brochure Shared">
-                  {brochures.length ? (
-                    <div className="sp-group">
-                      {brochures.map((b, idx) => (
-                        <div key={idx} className="sp-linkrow">
-                          <span className="sp-tile sp-tile-sm">
-                            <Icon name="note" size={18} />
-                          </span>
-                          <div className="sp-linkrow-text">
-                            <b>{b.label}</b>
-                            <small>{b.meta}</small>
-                          </div>
-                          <div className="sp-linkrow-right">
-                            <Pill kind={b.status === 'Pending' ? 'warm' : 'active'} label={b.status} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="sp-none">No brochure shared yet.</p>
-                  )}
-                </DetailCard>
-              </>
-            )}
-
-            {detailTab === 'feedback' && (
-              <>
-                <DetailCard
-                  icon="sparkles"
-                  title="Feedback"
-                  right={<Pill kind={INTEREST_PILL[selectedEvent.interest]} label={selectedEvent.interest} />}
-                >
-                  <DetailGrid
-                    pairs={[
-                      ['Interest', selectedEvent.interest || 'Pending Feedback'],
-                      ['Rating', selectedEvent.rating ? `${selectedEvent.rating} / 5` : '—'],
-                      ['What They Liked', selectedEvent.liked || '—'],
-                      ['Objections', selectedEvent.objection || 'None recorded'],
-                    ]}
-                  />
-                </DetailCard>
-                <OverviewCard text={selectedEvent.remarks} title="Agent Remarks" />
-                <DetailCard icon="clock" title="Follow-up">
-                  <DetailGrid
-                    pairs={[
-                      ['Next Action', selectedEvent.nextAction],
-                      ['Follow-up Date', selectedEvent.nextActionDate],
-                      ['Person Responsible', selectedEvent.nextActionOwner],
-                    ]}
-                  />
-                </DetailCard>
-              </>
-            )}
-
-            {detailTab === 'activity' && (
-              <>
-                <DetailCard icon="note" title="Visit Photo & Signed Visit Form">
-                  {visitFiles.length ? (
-                    <div className="sp-group">
-                      {visitFiles.map((f, idx) => (
-                        <div key={idx} className="sp-linkrow">
-                          <span className="sp-tile sp-tile-sm">
-                            <Icon name="note" size={18} />
-                          </span>
-                          <div className="sp-linkrow-text">
-                            <b>{f.label}</b>
-                            <small>{f.meta}</small>
-                          </div>
-                          <div className="sp-linkrow-right">
-                            <Pill kind={f.status === 'Pending' ? 'warm' : 'active'} label={f.status} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="sp-none">No visit photos or signed forms uploaded yet.</p>
-                  )}
-                </DetailCard>
-                <DetailCard icon="clock" title="Activity History">
-                  {selectedEvent.history.length ? (
-                    <div className="sp-group">
-                      {selectedEvent.history.map((h) => (
-                        <div key={h.id} className="sp-linkrow" style={{ alignItems: 'flex-start' }}>
-                          <span className="sp-tile sp-tile-sm">
-                            <Icon name="clock" size={18} />
-                          </span>
-                          <div className="sp-linkrow-text" style={{ whiteSpace: 'normal' }}>
-                            <b>{h.title}</b>
-                            <small>
-                              {h.dateTime} · By {h.by}
-                            </small>
-                            <small style={{ color: '#334155', marginTop: 4, whiteSpace: 'normal' }}>{h.desc}</small>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="sp-none">No activity recorded yet.</p>
-                  )}
-                </DetailCard>
-              </>
-            )}
+          <div key={`${e.id}-${tab}`} className="sp-content list-fade">
+            {e.visit && <VisitDetail visit={e.visit} tab={tab} />}
+            {e.followUp && <FollowUpDetail followUp={e.followUp} />}
+            {e.deal && <DealDetail deal={e.deal} />}
           </div>
         </div>
-
-        <div className={`sheet-sticky-footer ${phone ? '' : 'desktop-drawer-footer'}`}>
-          <button type="button" className="btn-confirm-booking" onClick={handleConvertToDeal}>
-            <Icon name="briefcase" size={16} stroke={2.4} />
-            Convert to Deal
+        <div className={`sheet-sticky-footer sp-detail-foot ${phone ? '' : 'desktop-drawer-footer'}`}>
+          <button type="button" className="btn-confirm-booking" onClick={() => router.push(e.href)}>
+            {e.kind === 'deals' ? 'Open deal' : e.kind === 'follow-ups' ? 'Open follow-up' : 'Open site visit'}
           </button>
-          <div className="sheet-quick-actions-grid" style={{ ['--sp-cols' as string]: 3 }}>
-            <button
-              type="button"
-              className="quick-action-col-btn btn-act-call"
-              disabled={!selectedEvent.phone}
-              onClick={() => {
-                if (selectedEvent.phone) window.location.href = `tel:${selectedEvent.phone.replace(/\s+/g, '')}`;
-              }}
-            >
-              <Icon name="phone" size={20} stroke={2.2} />
+          <div className="sheet-quick-actions-grid sp-quick" style={{ ['--sp-cols' as string]: e.deal ? 2 : 3 }}>
+            <button type="button" className="quick-action-col-btn btn-act-call" disabled={!e.phone} onClick={() => callPhone(e.phone)}>
+              <Icon name="phone" size={18} stroke={2.2} />
               <span>Call</span>
             </button>
             <button
               type="button"
               className="quick-action-col-btn btn-act-msg"
-              disabled={!selectedEvent.phone}
-              onClick={() => {
-                const digits = selectedEvent.phone.replace(/\D+/g, '');
-                if (digits) window.open(`https://wa.me/${digits}?text=${encodeURIComponent(`Hi ${selectedEvent.personName}, regarding ${selectedEvent.title} on ${selectedEvent.date} at ${selectedEvent.time}.`)}`, '_blank', 'noopener');
-              }}
+              disabled={!e.phone}
+              onClick={() => openWhatsApp(e.phone, `Hi ${e.person}, regarding ${e.kind === 'deals' ? e.title : e.subtitle} on ${shortDateTime(e.date, e.time)}.`)}
             >
-              <Icon name="whatsapp" size={20} stroke={2.2} />
+              <Icon name="whatsapp" size={18} stroke={2.2} />
               <span>WhatsApp</span>
             </button>
-            <button type="button" className="quick-action-col-btn btn-act-fwd" onClick={() => router.push(selectedEvent.targetHref)}>
-              <Icon name="edit" size={20} stroke={2.2} />
-              <span>Open Record</span>
-            </button>
+            {!e.deal && (
+              <button type="button" className="quick-action-col-btn btn-act-fwd" onClick={() => convertToDeal(e)}>
+                <Icon name="briefcase" size={18} stroke={2.2} />
+                <span>Create Deal</span>
+              </button>
+            )}
           </div>
         </div>
       </>
     );
   };
 
-  return (
-    <section className={`sp ${phone ? 'sp-phone' : 'sp-desk desktop-workspace-split has-open-detail'}`} data-sp="calendar">
-      <div className={phone ? '' : 'desktop-table-container'}>
-        <div className={phone ? '' : 'desktop-compact-list-view'}>
-          <div className="compact-list-header cal-head">
-            <div className="cal-nav">
-              <div className="cal-nav-group">
-                <button type="button" className="cal-arrow" aria-label="Previous month" onClick={() => shiftMonth(-1)}>
-                  <Icon name="chevronRight" size={15} stroke={2.5} className="cal-flip" />
-                </button>
-                <span className="cal-nav-label">{MONTH_NAMES[month]}</span>
-                <button type="button" className="cal-arrow" aria-label="Next month" onClick={() => shiftMonth(1)}>
-                  <Icon name="chevronRight" size={15} stroke={2.5} />
-                </button>
-              </div>
-              <span className="cal-count">{monthEvents.length} Events</span>
-              <div className="cal-nav-group">
-                <button type="button" className="cal-arrow" aria-label="Previous year" onClick={() => shiftMonth(-12)}>
-                  <Icon name="chevronRight" size={15} stroke={2.5} className="cal-flip" />
-                </button>
-                <span className="cal-nav-label">{year}</span>
-                <button type="button" className="cal-arrow" aria-label="Next year" onClick={() => shiftMonth(12)}>
-                  <Icon name="chevronRight" size={15} stroke={2.5} />
-                </button>
-              </div>
-            </div>
+  const todayKey = isoDate(new Date());
+  // On phones the page title is in the top bar.
+  const MonthHeading = phone ? 'h2' : 'h1';
+  // Phones scroll the whole page, so this month's past days start closed and today comes first below the month.
+  const closedByDefault = (date: string) => phone && date < todayKey && todayKey.startsWith(monthPrefix);
+  const list = (
+    <div className={phone ? 'cal-phone' : 'desktop-compact-list-view'}>
+      <div className="compact-list-header cal-head">
+        <div className="cal-nav">
+          <div className="cal-nav-group">
+            <button type="button" className="cal-arrow" aria-label="Previous month" onClick={() => shiftMonth(-1)}>
+              <Icon name="chevronLeft" size={16} stroke={2.5} />
+            </button>
+            <MonthHeading className="cal-nav-label" aria-live="polite">
+              {MONTH_NAMES[view.month]} {view.year}
+            </MonthHeading>
+            <button type="button" className="cal-arrow" aria-label="Next month" onClick={() => shiftMonth(1)}>
+              <Icon name="chevronRight" size={16} stroke={2.5} />
+            </button>
+          </div>
+          <button type="button" className="cal-today" disabled={day === todayKey} onClick={() => selectDay(new Date())}>
+            Today
+          </button>
+        </div>
 
-            <div className="cal-grid" role="grid" aria-label="Month">
-              <div className="cal-weekdays">
-                {GRID_DAYS.map((d) => (
-                  <span key={d}>{d}</span>
-                ))}
-              </div>
-              <div className="cal-days">
-                {weeks.flat().map((d) => {
-                  const key = ymd(d);
-                  const out = d.getMonth() !== month;
-                  const isSel = key === selectedDate;
-                  const isToday = key === todayStr;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      role="gridcell"
-                      className={`cal-day ${out ? 'is-out' : ''} ${isSel ? 'is-selected' : ''} ${isToday ? 'is-today' : ''}`}
-                      aria-selected={isSel}
-                      onClick={() => setSelectedDate(key)}
-                    >
-                      {d.getDate()}
-                      {density[key] && <i className={`cal-dot is-${density[key]}`} />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="cal-foot">
-              <span className="cal-foot-date">
-                <span className="dot" />
-                <span>{parseYmd(selectedDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
-              </span>
-              <button
-                type="button"
-                className="cal-today"
-                onClick={() => {
-                  const now = new Date();
-                  setYear(now.getFullYear());
-                  setMonth(now.getMonth());
-                  setSelectedDate(ymd(now));
-                }}
-              >
-                Go to Today
-              </button>
-            </div>
-
-            <div className="compact-tabs-nav tabs-scroller scroll-row" role="tablist">
-              {([
-                ['all', 'All'],
-                ['site-visits', 'Site Visits'],
-                ['follow-ups', 'Follow-ups'],
-                ['deals', 'Closings'],
-              ] as const).map(([key, label]) => (
+        <div className="cal-grid">
+          <div className="cal-weekdays" aria-hidden="true">
+            {GRID_DAYS.map((d) => (
+              <span key={d}>{d}</span>
+            ))}
+          </div>
+          <div className="cal-days">
+            {monthDays(view.year, view.month).map((d) => {
+              const key = isoDate(d);
+              const count = byDay.get(key)?.length || 0;
+              const label = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+              return (
                 <button
                   key={key}
                   type="button"
-                  role="tab"
-                  aria-selected={category === key}
-                  className={`compact-tab-btn ${category === key ? 'active' : ''}`}
-                  onClick={() => setCategory(key)}
+                  className={`cal-day ${d.getMonth() !== view.month ? 'is-out' : ''} ${key === day ? 'is-selected' : ''} ${key === todayKey ? 'is-today' : ''}`}
+                  aria-pressed={key === day}
+                  aria-current={key === todayKey ? 'date' : undefined}
+                  aria-label={count ? `${label}, ${plural(count, 'event')}` : label}
+                  onClick={() => selectDay(d)}
                 >
-                  {label} ({counts[key]})
+                  {d.getDate()}
+                  {count > 0 && <i className={`cal-dot is-${count >= 3 ? 'high' : count === 2 ? 'med' : 'low'}`} />}
                 </button>
-              ))}
-            </div>
+              );
+            })}
           </div>
+        </div>
 
-          <div className="compact-list-items cal-agenda">
-            {grouped.length ? (
-              grouped.map(([date, list]) => {
-                const isCol = !!collapsed[date];
-                const isSel = date === selectedDate;
-                return (
-                  <section key={date} className={`cal-section ${isSel ? 'is-selected' : ''} ${isCol ? 'is-collapsed' : ''}`}>
-                    <button
-                      type="button"
-                      className="cal-section-head"
-                      aria-expanded={!isCol}
-                      onClick={() => setCollapsed((prev) => ({ ...prev, [date]: !prev[date] }))}
-                    >
-                      <span className="cal-section-title">
-                        {parseYmd(date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}
-                      </span>
-                      <span className="cal-section-meta">
-                        {list.length} {list.length === 1 ? 'item' : 'items'}
-                        <Icon name="chevronDown" size={14} className="cal-chev" />
-                      </span>
-                    </button>
-                    {!isCol && (
-                      <div className="cal-timeline">
-                        {list.map((ev) => {
-                          const meta = CAT_META[ev.category];
-                          return (
-                            <div key={ev.id} className="cal-item-row">
-                              <span className="cal-time">{ev.time || 'All day'}</span>
-                              <button
-                                type="button"
-                                className={`compact-booking-card cal-card ${selectedEvent?.id === ev.id ? 'active' : ''}`}
-                                onClick={() => {
-                                  setActiveId(ev.id);
-                                  setDetailTab('overview');
-                                  setSelectedDate(ev.date);
-                                  if (phone) setMobileOpen(true);
-                                }}
-                              >
-                                <div className={`item-icon-box ${meta.iconBox}`}>
-                                  <Icon name={meta.icon} size={18} />
-                                </div>
-                                <span className="cal-card-text">
-                                  <span className="cal-card-title">{ev.title}</span>
-                                  <span className="cal-card-sub">{ev.subtitle}</span>
-                                </span>
-                                <Pill kind={ev.statusPill} label={ev.statusLabel} />
-                                <Icon name="chevronRight" size={16} />
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </section>
-                );
-              })
-            ) : (
-              <div className="state-box">
-                <h4>No events in {MONTH_NAMES[month]}</h4>
-                <p>Site visits, follow-ups, and deal closings appear here on their dates.</p>
-              </div>
-            )}
-          </div>
+        <div className="compact-tabs-nav tabs-scroller scroll-row" role="tablist" aria-label="Events by type">
+          {FILTERS.map((f) => (
+            <button key={f.key} type="button" role="tab" aria-selected={filter === f.key} className={`compact-tab-btn ${filter === f.key ? 'active' : ''}`} onClick={() => setFilter(f.key)}>
+              {f.label} <span className="tab-count">{f.key === 'all' ? monthEvents.length : monthEvents.filter((e) => e.kind === f.key).length}</span>
+            </button>
+          ))}
         </div>
       </div>
 
-      {!phone && (
-        <aside className={`desktop-details-drawer open sp-detail ${!selectedEvent ? 'is-empty' : ''}`} aria-live="polite">
-          {renderDetailPane()}
-        </aside>
-      )}
+      <div ref={agendaRef} className="compact-list-items cal-agenda">
+        {!byDay.size && <EmptyState compact icon="calendar" title={`Nothing in ${MONTH_NAMES[view.month]}`} text="Site visits, follow-ups and deal closings appear here on their dates." />}
+        {[...byDay].map(([date, items]) => {
+          const isCollapsed = collapsed[date] ?? closedByDefault(date);
+          return (
+            <section key={date} data-day={date} className={`cal-section ${date === day ? 'is-selected' : ''} ${isCollapsed ? 'is-collapsed' : ''}`}>
+              <h2 className="cal-section-heading">
+                <button type="button" className="cal-section-head" aria-expanded={!isCollapsed} onClick={() => setCollapsed((prev) => ({ ...prev, [date]: !isCollapsed }))}>
+                  <span className="cal-section-title">{parseDay(date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</span>
+                  <span className="cal-section-meta">
+                    {plural(items.length, 'event')}
+                    <Icon name="chevronDown" size={14} className="cal-chev" />
+                  </span>
+                </button>
+              </h2>
+              {!isCollapsed && (
+                <div className="cal-timeline">
+                  {items.map((e) => (
+                    <div key={e.id} className="cal-item-row">
+                      <span className="cal-time">{e.time || 'All day'}</span>
+                      <button
+                        type="button"
+                        className={`compact-booking-card cal-card ${!phone && selected?.id === e.id ? 'active' : ''}`}
+                        aria-current={(!phone && selected?.id === e.id) || undefined}
+                        onClick={() => openEvent(e)}
+                      >
+                        <span className={`item-icon-box ${KIND[e.kind].iconBox}`} aria-hidden="true">
+                          <Icon name={e.followUp ? FOLLOW_UP_ICON[e.followUp.type] : KIND[e.kind].icon} size={18} />
+                        </span>
+                        <span className="cal-card-text">
+                          <span className="cal-card-title">{e.title}</span>
+                          <span className="cal-card-sub">{e.subtitle}</span>
+                        </span>
+                        <Pill kind={e.status.kind} label={e.status.label} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
 
-      {phone && (
-        <>
-          <div className={`sheet-backdrop sp-sheet-backdrop ${mobileOpen ? 'is-open' : ''}`} onClick={() => setMobileOpen(false)} />
-          <div className={`sp-detail sp-detail-screen ${mobileOpen ? 'is-open' : ''}`} aria-live="polite">
-            <div className="sheet-drag-handle-bar">
-              <div className="sheet-handle" />
-            </div>
-            {renderDetailPane()}
-          </div>
-        </>
-      )}
+  if (phone) {
+    return (
+      <section className="sp sp-phone" data-sp="calendar" aria-label="Calendar">
+        {list}
+        <DetailSheet open={mobileOpen && !!selected} title={selected?.person || 'Event'} onClose={() => setMobileOpen(false)}>
+          {renderDetail()}
+        </DetailSheet>
+      </section>
+    );
+  }
+  return (
+    <section className="sp sp-desk desktop-workspace-split has-open-detail" data-sp="calendar" aria-label="Calendar">
+      <div className="desktop-table-container">{list}</div>
+      <aside className={`desktop-details-drawer open sp-detail ${!selected ? 'is-empty' : ''}`} aria-label={selected ? `Event: ${selected.person}` : 'Event'}>
+        {renderDetail()}
+      </aside>
     </section>
   );
 }

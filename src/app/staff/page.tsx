@@ -6,6 +6,7 @@ import { SplitPage } from '@/components/shared/SplitPage';
 import { DetailCard, DetailGrid, Pill, StatRow } from '@/components/shared/PageUi';
 import { WizardModal, type WizardStep } from '@/components/shared/WizardModal';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
+import { callPhone, openWhatsApp } from '@/lib/contact';
 import { initials, plural } from '@/lib/lead-store';
 
 type StaffStatus = 'active' | 'pending' | 'inactive';
@@ -152,25 +153,19 @@ function StaffContent() {
     showToast('Permission updated.');
   };
 
-  const openWhatsApp = (phone: string) => {
-    const digits = phone.replace(/\D+/g, '');
-    if (digits) window.open(`https://wa.me/${digits}`, '_blank', 'noopener');
-  };
-
   return (
     <>
       <SplitPage<StaffMember>
         pageKey="staff"
-        listTitle="Sales & Operations Staff"
+        listTitle="Staff"
         pluralLabel="Staff"
+        singularLabel="Staff member"
         addLabel="Add Staff"
         searchPlaceholder="Search name, role, branch..."
-        subtitle={(list) => `${plural(list.length, 'member')} · ${list.filter((s) => s.status === 'active').length} active`}
+        subtitle={(list) => `${plural(list.length, 'member')}, ${list.filter((s) => s.status === 'active').length} active`}
         items={staff}
         onAdd={() => setWizard({ open: true, mode: 'add', record: null })}
-        onCallRow={(m) => {
-          if (m.phone) window.location.href = `tel:${m.phone.replace(/\s+/g, '')}`;
-        }}
+        onCallRow={(m) => callPhone(m.phone)}
         onWhatsAppRow={(m) => openWhatsApp(m.phone)}
         tabs={[
           { key: 'all', label: 'All', test: () => true },
@@ -178,7 +173,7 @@ function StaffContent() {
           { key: 'pending', label: 'Pending', test: (i) => i.status === 'pending' },
           { key: 'inactive', label: 'Inactive', test: (i) => i.status === 'inactive' },
         ]}
-        filterAllLabel="All Roles"
+        filterAllLabel="All roles"
         filterOptions={['Sales Head', 'Senior Sales Advisor', 'Property Consultant', 'Site Visit Coordinator'].map((r) => ({ value: r, label: r }))}
         filterTest={(i, val) => i.role === val}
         searchText={(i) => `${i.empId} ${i.name} ${i.role} ${i.department} ${i.location} ${i.phone}`}
@@ -186,19 +181,19 @@ function StaffContent() {
           tile: initials(i.name),
           name: i.name,
           pill: <Pill kind={i.status} label={i.status === 'active' ? 'Active' : i.status === 'pending' ? 'Pending' : 'Inactive'} />,
-          sub: `${i.role} · ${i.department}`,
-          meta: `${i.location} • ${i.activeLeads} Leads · ${i.dealsClosed} Deals`,
+          sub: `${i.role}, ${i.department}`,
+          meta: [plural(i.activeLeads, 'lead'), plural(i.dealsClosed, 'deal'), i.location],
         })}
         renderDetail={(i) => ({
           head: {
             avatar: initials(i.name),
             title: i.name,
             pill: <Pill kind={i.status} label={i.status === 'active' ? 'Active' : i.status === 'pending' ? 'Pending' : 'Inactive'} />,
-            subtitle: `${i.role} · ${i.department}`,
+            subtitle: `${i.role}, ${i.department}`,
             chips: [
               { icon: 'pin', text: i.location },
               { icon: 'phone', text: i.phone },
-              { icon: 'chart', text: `Target: ${i.targetPct}` },
+              { icon: 'mail', text: i.email },
             ],
           },
           tabs: [
@@ -207,7 +202,7 @@ function StaffContent() {
           ],
           body: (tab) =>
             tab === 'permissions' ? (
-              <DetailCard icon="cog" title="CRM Module Access">
+              <DetailCard icon="cog" title="Module access">
                 {MODULES.map(([key, label, hint]) => {
                   const on = !!i.permissions[key];
                   return (
@@ -234,23 +229,21 @@ function StaffContent() {
               <>
                 <StatRow
                   cards={[
-                    { icon: 'userPlus', label: 'Active Leads', value: String(i.activeLeads), tone: 'blue' },
-                    { icon: 'pin', label: 'Site Visits', value: String(i.siteVisits), tone: 'amber' },
-                    { icon: 'briefcase', label: 'Deals Closed', value: String(i.dealsClosed), tone: 'green' },
-                    { icon: 'chart', label: 'Target', value: i.targetPct, tone: 'purple' },
+                    { label: 'Active leads', value: String(i.activeLeads) },
+                    { label: 'Site visits', value: String(i.siteVisits) },
+                    { label: 'Deals closed', value: String(i.dealsClosed) },
+                    { label: 'Target reached', value: i.targetPct },
                   ]}
                 />
-                <DetailCard icon="user" title="Staff Profile & Contact">
+                <DetailCard icon="user" title="Profile">
                   <DetailGrid
                     pairs={[
                       ['Employee ID', i.empId],
-                      ['Full Name', i.name],
                       ['Role', i.role],
                       ['Department', i.department],
                       ['Phone', i.phone],
                       ['Email', i.email],
                       ['Branch', i.location],
-                      ['Status', i.status],
                     ]}
                   />
                 </DetailCard>
@@ -263,9 +256,7 @@ function StaffContent() {
                 label: 'Call',
                 icon: 'phone',
                 tone: 'call',
-                onClick: () => {
-                  if (i.phone) window.location.href = `tel:${i.phone.replace(/\s+/g, '')}`;
-                },
+                onClick: () => callPhone(i.phone),
               },
               { label: 'WhatsApp', icon: 'whatsapp', tone: 'msg', onClick: () => openWhatsApp(i.phone) },
               {
@@ -276,7 +267,6 @@ function StaffContent() {
                   if (i.email) window.location.href = `mailto:${i.email}`;
                 },
               },
-              { label: 'More', icon: 'more', tone: 'more', onClick: () => {} },
             ],
           },
         })}

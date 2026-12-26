@@ -1,9 +1,11 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { Icon } from '@/lib/icons';
 import { AddonGate, type AddonStatusPayload } from './AddonGate';
 import { EmailEditor } from './EmailEditor';
+import { Modal } from './Modal';
+import { SenderSetup } from './SenderSetup';
 import { renderTemplateWithFallbacks, type EmailAttachmentMeta } from '@/lib/email-variables';
 import { budgetText, matchPropertiesForLead, moneyShort, type Lead } from '@/lib/lead-store';
 
@@ -18,6 +20,7 @@ export function AiEmailModal({
   onClose: () => void;
   onSent: (info: { toEmail: string; subject: string }) => void;
 }) {
+  const fieldId = useId();
   const [tone, setTone] = useState('Professional');
   const [length, setLength] = useState('Medium');
   const [purpose, setPurpose] = useState('Property Match');
@@ -28,8 +31,6 @@ export function AiEmailModal({
   const [generating, setGenerating] = useState(false);
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [senderInput, setSenderInput] = useState('');
-  const [savingSender, setSavingSender] = useState(false);
 
   useEffect(() => {
     if (!open || !lead) return;
@@ -88,7 +89,7 @@ export function AiEmailModal({
       });
       const data = await res.json();
       if (!res.ok) {
-        setErrorMsg(data.error || 'Could not generate AI email draft.');
+        setErrorMsg(data.error || 'The draft could not be written.');
         return;
       }
       setSubject(data.subject || '');
@@ -101,7 +102,7 @@ export function AiEmailModal({
 
   const handleSend = async (status: AddonStatusPayload, reloadStatus: () => Promise<void>) => {
     if (!status.account.senderVerified) {
-      setErrorMsg('Configure and verify your sender email first.');
+      setErrorMsg('Add your sender email first.');
       return;
     }
     setErrorMsg('');
@@ -121,7 +122,7 @@ export function AiEmailModal({
       });
       const data = await res.json();
       if (!res.ok) {
-        setErrorMsg(data.error || 'Failed to send email.');
+        setErrorMsg(data.error || 'The email could not be sent.');
         return;
       }
       await reloadStatus();
@@ -131,155 +132,84 @@ export function AiEmailModal({
     }
   };
 
-  const handleSaveSender = async (reloadStatus: () => Promise<void>) => {
-    if (!senderInput.trim()) return;
-    setSavingSender(true);
-    try {
-      const res = await fetch('/api/addon/status', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ senderEmail: senderInput.trim() }),
-      });
-      if (res.ok) {
-        setSenderInput('');
-        await reloadStatus();
-      }
-    } finally {
-      setSavingSender(false);
-    }
+  const select = (label: string, value: string, onChange: (value: string) => void, options: string[]) => {
+    const id = `${fieldId}-${label.toLowerCase()}`;
+    return (
+      <div className="form-group">
+        <label htmlFor={id}>{label}</label>
+        <span className="field-select">
+          <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
+            {options.map((o) => (
+              <option key={o}>{o}</option>
+            ))}
+          </select>
+          <Icon name="chevronDown" size={16} />
+        </span>
+      </div>
+    );
   };
 
   return (
-    <div
-      className="modal-overlay item-dialog-overlay sheet-overlay open"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="modal-card item-dialog" style={{ maxWidth: 680 }} role="dialog" aria-modal="true" aria-label="AI Email">
-        <div className="modal-header">
-          <div>
-            <h3>AI Emailer — {lead.name}</h3>
-            <p className="modal-sub">Grounded strictly in lead requirements & matched inventory. Review before sending.</p>
-          </div>
-          <button type="button" className="sheet-close-btn" aria-label="Close" onClick={onClose}>
-            <Icon name="close" size={16} stroke={2.5} />
-          </button>
-        </div>
-        <div className="modal-body" style={{ maxHeight: '72vh', overflowY: 'auto' }}>
-          <AddonGate featureTitle="AI Emailer">
-            {({ status, reload }) => (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', fontSize: 12, color: '#64748B' }}>
-                  <span>
-                    AI Drafts: <strong>{status.usage.aiDraftsUsed} / {status.account.monthlyAiLimit}</strong> this month
-                  </span>
-                  <span>
-                    Emails Sent: <strong>{status.usage.emailsSent} / {status.account.monthlyEmailLimit}</strong> · Today: <strong>{status.usage.todaySent} / {status.account.dailyEmailLimit}</strong>
-                  </span>
-                </div>
+    <Modal open title={`Email ${lead.name || 'lead'}`} width={680} onClose={onClose}>
+      <AddonGate featureTitle="AI email">
+        {({ status, reload }) => (
+          <>
+            {!status.account.senderVerified && <SenderSetup onSaved={reload} />}
 
-                {!status.account.senderVerified && (
-                  <div className="email-inline-bar">
-                    <input
-                      type="email"
-                      value={senderInput}
-                      onChange={(e) => setSenderInput(e.target.value)}
-                      placeholder="Set verified sender email (e.g. you@yourdomain.com)"
-                    />
-                    <button
-                      type="button"
-                      className="btn-primary-desktop"
-                      style={{ height: 32, padding: '0 12px' }}
-                      disabled={savingSender}
-                      onClick={() => handleSaveSender(reload)}
-                    >
-                      {savingSender ? 'Saving...' : 'Verify Sender'}
-                    </button>
-                  </div>
-                )}
+            <div className="form-group">
+              <label htmlFor={`${fieldId}-to`}>To</label>
+              <input id={`${fieldId}-to`} type="email" value={toEmail} onChange={(e) => setToEmail(e.target.value)} placeholder="name@example.com" />
+            </div>
 
-                <div className="form-row-2">
-                  <div className="form-group">
-                    <label>Recipient (Test / Buyer Email)</label>
-                    <input type="email" value={toEmail} onChange={(e) => setToEmail(e.target.value)} placeholder="name@example.com" />
-                  </div>
-                  <div className="form-group">
-                    <label>Purpose</label>
-                    <select value={purpose} onChange={(e) => setPurpose(e.target.value)}>
-                      <option value="Property Match">Property Match</option>
-                      <option value="Initial Outreach">Initial Outreach</option>
-                      <option value="Site Visit Invite">Site Visit Invite</option>
-                      <option value="Follow-up">Follow-up</option>
-                    </select>
-                  </div>
-                </div>
+            <div className="draft-options">
+              {select('Purpose', purpose, setPurpose, ['Property Match', 'Initial Outreach', 'Site Visit Invite', 'Follow-up'])}
+              {select('Tone', tone, setTone, ['Professional', 'Warm & Friendly', 'Concise Executive'])}
+              {select('Length', length, setLength, ['Short', 'Medium', 'Detailed'])}
+              <button type="button" className="btn-secondary-desktop" onClick={() => handleGenerate(reload)} disabled={generating}>
+                {generating ? 'Writing...' : subject ? 'Write again' : 'Write a draft'}
+              </button>
+            </div>
+            <p className="modal-lead">
+              Drafts use this lead&rsquo;s requirements and matching properties. {status.usage.aiDraftsUsed} of {status.account.monthlyAiLimit} drafts used this month.
+            </p>
 
-                <div className="form-row-2">
-                  <div className="form-group">
-                    <label>Tone</label>
-                    <select value={tone} onChange={(e) => setTone(e.target.value)}>
-                      <option value="Professional">Professional</option>
-                      <option value="Warm & Friendly">Warm & Friendly</option>
-                      <option value="Concise Executive">Concise Executive</option>
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label>Length</label>
-                    <select value={length} onChange={(e) => setLength(e.target.value)}>
-                      <option value="Short">Short</option>
-                      <option value="Medium">Medium</option>
-                      <option value="Detailed">Detailed</option>
-                    </select>
-                  </div>
-                </div>
+            <EmailEditor
+              subject={subject}
+              bodyHtml={bodyHtml}
+              attachments={attachments}
+              onChangeSubject={setSubject}
+              onChangeBodyHtml={setBodyHtml}
+              onChangeAttachments={setAttachments}
+              previewContext={previewCtx}
+            />
 
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <button
-                    type="button"
-                    className="btn-secondary-desktop"
-                    onClick={() => handleGenerate(reload)}
-                    disabled={generating}
-                  >
-                    <Icon name={subject ? 'refresh' : 'sparkles'} size={14} />
-                    {generating ? 'Drafting...' : subject ? 'Regenerate Draft' : 'Generate AI Draft'}
-                  </button>
-                  <span style={{ fontSize: 12, color: '#64748B' }}>
-                    Sender: {status.account.senderVerified ? `${status.account.senderName} <${status.account.senderEmail}>` : 'Not set'}
-                  </span>
-                </div>
-
-                <EmailEditor
-                  subject={subject}
-                  bodyHtml={bodyHtml}
-                  attachments={attachments}
-                  onChangeSubject={setSubject}
-                  onChangeBodyHtml={setBodyHtml}
-                  onChangeAttachments={setAttachments}
-                  previewContext={previewCtx}
-                />
-
-                {errorMsg && <p className="addon-error-text">{errorMsg}</p>}
-
-                <div className="modal-footer" style={{ padding: '10px 0 0', borderTop: '1px solid #E2E8F0' }}>
-                  <button type="button" className="btn-secondary-desktop" onClick={onClose}>
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-primary-desktop"
-                    disabled={sending || !subject.trim() || !bodyHtml.trim() || !toEmail.trim()}
-                    onClick={() => handleSend(status, reload)}
-                  >
-                    <Icon name="send" size={14} />
-                    {sending ? 'Sending...' : 'Approve & Send Email'}
-                  </button>
-                </div>
-              </div>
+            {errorMsg && (
+              <p className="addon-error-text" role="alert">
+                {errorMsg}
+              </p>
             )}
-          </AddonGate>
-        </div>
-      </div>
-    </div>
+
+            <div className="email-send-row">
+              <p className="modal-lead">
+                {status.account.senderVerified ? `From ${status.account.senderEmail}. ` : ''}
+                {status.usage.todaySent} of {status.account.dailyEmailLimit} emails sent today.
+              </p>
+              <button type="button" className="btn-secondary-desktop" onClick={onClose}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-primary-desktop"
+                disabled={sending || !subject.trim() || !bodyHtml.trim() || !toEmail.trim()}
+                onClick={() => handleSend(status, reload)}
+              >
+                <Icon name="send" size={14} />
+                {sending ? 'Sending...' : 'Send email'}
+              </button>
+            </div>
+          </>
+        )}
+      </AddonGate>
+    </Modal>
   );
 }

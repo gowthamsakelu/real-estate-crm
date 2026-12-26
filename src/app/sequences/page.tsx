@@ -1,14 +1,16 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useId, useState } from 'react';
 import { useShell } from '@/components/shared/AppShell';
 import { SplitPage } from '@/components/shared/SplitPage';
-import { DetailCard, DetailGrid, Pill, StatRow } from '@/components/shared/PageUi';
+import { DetailCard, DetailGrid, EditButton, EmptyState, Pill, RecordList, StatRow } from '@/components/shared/PageUi';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
+import { Modal } from '@/components/shared/Modal';
+import { SenderSetup } from '@/components/shared/SenderSetup';
 import { AddonGate, type AddonStatusPayload } from '@/components/shared/AddonGate';
 import { EmailEditor } from '@/components/shared/EmailEditor';
 import { Icon } from '@/lib/icons';
-import { budgetText, formatDisplayDate, matchPropertiesForLead, moneyShort, plural, readLeads, type Lead } from '@/lib/lead-store';
+import { budgetText, formatDisplayDate, initials, matchPropertiesForLead, moneyShort, plural, readLeads, type Lead } from '@/lib/lead-store';
 import type { EmailAttachmentMeta } from '@/lib/email-variables';
 
 interface StepDraft {
@@ -73,8 +75,23 @@ const BLANK_STEP = (idx: number): StepDraft => ({
   attachments: [],
 });
 
+const STATUS_PILL: Record<SequenceItem['status'], { kind: string; label: string }> = {
+  active: { kind: 'active', label: 'Active' },
+  paused: { kind: 'warm', label: 'Paused' },
+  draft: { kind: 'draft', label: 'Draft' },
+};
+
+const capitalise = (text: string) => text.charAt(0).toUpperCase() + text.slice(1).replace(/_/g, ' ');
+const logKind = (status: string) => (status === 'failed' || status === 'bounced' ? 'hot' : status === 'replied' ? 'active' : 'scheduled');
+
+function delayText(days: number, hours: number, first: boolean) {
+  if (!days && !hours) return first ? 'Sent right away' : 'Sent with the step before';
+  return `After ${[days ? plural(days, 'day') : '', hours ? plural(hours, 'hour') : ''].filter(Boolean).join(' ')}`;
+}
+
 function SequencesInner({ status, reloadAddon }: { status: AddonStatusPayload; reloadAddon: () => Promise<void> }) {
   const { showToast } = useShell();
+  const fieldId = useId();
   const [sequences, setSequences] = useState<SequenceItem[]>([]);
   const [enrollments, setEnrollments] = useState<EnrollmentItem[]>([]);
   const [logs, setLogs] = useState<LogItem[]>([]);
@@ -100,7 +117,7 @@ function SequencesInner({ status, reloadAddon }: { status: AddonStatusPayload; r
 
   const [deleteTarget, setDeleteTarget] = useState<SequenceItem | null>(null);
   const [runningTick, setRunningTick] = useState(false);
-  const [senderEmailInput, setSenderEmailInput] = useState('');
+  const [leadQuery, setLeadQuery] = useState('');
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -238,7 +255,7 @@ function SequencesInner({ status, reloadAddon }: { status: AddonStatusPayload; r
         setSelectedLeadIds({});
         await reload();
         showToast(
-          `Enrolled ${d.enrolled}. ${d.skippedDuplicates ? `${d.skippedDuplicates} duplicate(s) blocked.` : ''}`
+          `${plural(d.enrolled, 'lead')} enrolled.${d.skippedDuplicates ? ` ${d.skippedDuplicates} already in this sequence.` : ''}`
         );
       }
     } finally {
@@ -253,7 +270,7 @@ function SequencesInner({ status, reloadAddon }: { status: AddonStatusPayload; r
       const d = await res.json();
       await reload();
       await reloadAddon();
-      showToast(`Scheduler processed ${d.processed || 0} due step(s).`);
+      showToast(d.processed ? `${plural(d.processed, 'due email')} processed.` : 'No emails are due right now.');
     } finally {
       setRunningTick(false);
     }
@@ -265,15 +282,42 @@ function SequencesInner({ status, reloadAddon }: { status: AddonStatusPayload; r
 
   const activeStep = steps[activeStepIdx] || steps[0];
 
+  const openEnrol = (sequence: SequenceItem) => {
+    setSelectedLeadIds({});
+    setLeadQuery('');
+    setAllLeads(readLeads());
+    setEnrolTarget(sequence);
+  };
+
+  const removeStep = (idx: number) => {
+    setSteps((prev) => prev.filter((_, i) => i !== idx));
+    setActiveStepIdx((cur) => Math.max(0, cur > idx || cur === steps.length - 1 ? cur - 1 : cur));
+  };
+
+  const stopForVisit = async (e: EnrollmentItem) => {
+    await fetch('/api/sequences/enroll', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event: 'site_visit_booked', leadId: e.leadId }),
+    });
+    await reload();
+    showToast(`Emails to ${e.leadName || e.leadEmail} stopped.`);
+  };
+
+  const pickedCount = Object.values(selectedLeadIds).filter(Boolean).length;
+  const leadNeedle = leadQuery.trim().toLowerCase();
+  const leadChoices = allLeads.filter((l) => !leadNeedle || `${l.name} ${l.email} ${l.preferredLocation}`.toLowerCase().includes(leadNeedle));
+
   return (
     <>
       <SplitPage<SequenceItem>
         pageKey="sequences"
         listTitle="Email Sequences"
         pluralLabel="Sequences"
+        singularLabel="Sequence"
         addLabel="New Sequence"
         searchPlaceholder="Search sequences..."
-        subtitle={(items) => `${plural(items.length, 'sequence')} · ${items.filter((i) => i.status === 'active').length} active`}
+        subtitle={(items) => `${plural(items.length, 'sequence')}, ${items.filter((i) => i.status === 'active').length} active`}
         items={sequences}
         loading={loading}
         onAdd={openCreate}
@@ -284,112 +328,79 @@ function SequencesInner({ status, reloadAddon }: { status: AddonStatusPayload; r
           { key: 'draft', label: 'Draft', test: (i) => i.status === 'draft' },
         ]}
         searchText={(i) => `${i.name} ${i.description}`}
-        renderRow={(i) => {
-          const seqEnr = enrollments.filter((e) => e.sequenceId === i.id);
-          return {
-            tile: i.name.slice(0, 2).toUpperCase(),
-            name: i.name,
-            pill: <Pill kind={i.status === 'active' ? 'active' : i.status === 'paused' ? 'warm' : 'draft'} label={i.status} />,
-            sub: `${i.steps.length} step(s) · Daily cap ${i.dailyLimit}`,
-            meta: `${seqEnr.length} enrolled · Updated ${formatDisplayDate(i.updatedAt)}`,
-          };
-        }}
+        renderRow={(i) => ({
+          tile: initials(i.name),
+          name: i.name,
+          pill: <Pill {...STATUS_PILL[i.status]} />,
+          sub: `${plural(i.steps.length, 'step')}, up to ${i.dailyLimit} emails a day`,
+          meta: [`${enrollments.filter((e) => e.sequenceId === i.id).length} enrolled`, `Updated ${formatDisplayDate(i.updatedAt)}`],
+        })}
         rowMenu={(i) => [
           { key: 'enrol', label: 'Enrol Leads', icon: 'userPlus' },
           { key: 'toggle', label: i.status === 'active' ? 'Pause Sequence' : 'Activate Sequence', icon: i.status === 'active' ? 'pause' : 'play' },
           { key: 'duplicate', label: 'Duplicate', icon: 'copy' },
-          { key: 'edit', label: 'Edit Steps', icon: 'edit' },
+          { key: 'edit', label: 'Edit Sequence', icon: 'edit' },
           { key: 'delete', label: 'Delete Sequence', icon: 'trash', danger: true },
         ]}
         onRowMenu={(key, item) => {
-          if (key === 'enrol') {
-            setSelectedLeadIds({});
-            setEnrolTarget(item);
-          } else if (key === 'toggle') {
-            togglePause(item);
-          } else if (key === 'duplicate') {
-            duplicateSequence(item);
-          } else if (key === 'edit') {
-            openEdit(item);
-          } else if (key === 'delete') {
-            setDeleteTarget(item);
-          }
+          if (key === 'enrol') openEnrol(item);
+          else if (key === 'toggle') togglePause(item);
+          else if (key === 'duplicate') duplicateSequence(item);
+          else if (key === 'edit') openEdit(item);
+          else if (key === 'delete') setDeleteTarget(item);
         }}
         renderDetail={(seq) => {
           const seqEnr = enrollments.filter((e) => e.sequenceId === seq.id);
           const seqLogs = logs.filter((l) => l.sequenceId === seq.id);
-          const countStatus = (st: string) => seqLogs.filter((l) => l.status === st).length;
+          const count = (...statuses: string[]) => String(seqLogs.filter((l) => statuses.includes(l.status)).length);
 
           return {
             head: {
-              avatar: seq.name.slice(0, 2).toUpperCase(),
+              avatar: initials(seq.name),
               title: seq.name,
-              pill: <Pill kind={seq.status === 'active' ? 'active' : seq.status === 'paused' ? 'warm' : 'draft'} label={seq.status} />,
-              subtitle: seq.description || `${seq.steps.length}-step automated email sequence`,
+              pill: <Pill {...STATUS_PILL[seq.status]} />,
+              subtitle: seq.description || plural(seq.steps.length, 'step'),
               chips: [
-                { icon: 'clock', text: `Daily cap: ${seq.dailyLimit}` },
+                { icon: 'clock', text: `${seq.dailyLimit} a day` },
                 { icon: 'users', text: `${seqEnr.length} enrolled` },
-                { icon: 'mail', text: `${status.usage.emailsSent}/${status.account.monthlyEmailLimit} monthly` },
+                { icon: 'mail', text: `${status.usage.emailsSent} of ${status.account.monthlyEmailLimit} sent this month` },
               ],
             },
             tabs: [
-              { key: 'overview', label: `Overview & Steps (${seq.steps.length})` },
+              { key: 'overview', label: `Steps (${seq.steps.length})` },
               { key: 'enrolled', label: `Enrolled (${seqEnr.length})` },
-              { key: 'logs', label: `Tracking (${seqLogs.length})` },
+              { key: 'logs', label: `Emails (${seqLogs.length})` },
             ],
             body: (tab) => {
               if (tab === 'enrolled') {
                 return (
-                  <DetailCard
-                    icon="users"
-                    title="Enrolled Leads"
-                    right={
-                      <button type="button" className="btn-edit-action" onClick={() => setEnrolTarget(seq)}>
-                        <Icon name="userPlus" size={14} />
-                        Enrol Leads
-                      </button>
-                    }
-                  >
+                  <DetailCard icon="users" title="Enrolled leads">
                     {seqEnr.length === 0 ? (
-                      <div className="state-box state-box-compact">
-                        <div className="state-box-ico"><Icon name="users" size={18} /></div>
-                        <h4>No leads enrolled yet</h4>
-                        <p>Enrol one or many leads to start automated follow-ups.</p>
-                      </div>
+                      <EmptyState compact icon="users" title="No leads enrolled yet" text="Enrolled leads get each step on its delay." action={{ label: 'Enrol Leads', onClick: () => openEnrol(seq) }} />
                     ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                        {seqEnr.map((e) => (
-                          <div key={e.id} className="email-inline-bar" style={{ justifyContent: 'space-between' }}>
-                            <div>
-                              <strong style={{ fontSize: 13.5, color: '#0F172A' }}>{e.leadName || e.leadEmail}</strong>
-                              <div style={{ fontSize: 12, color: '#64748B' }}>
-                                {e.leadEmail} · Step {Math.min(e.currentStep + 1, seq.steps.length)}/{seq.steps.length}
-                                {e.stoppedReason ? ` · ${e.stoppedReason}` : ''}
-                              </div>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                              <Pill kind={e.status === 'active' ? 'active' : e.status === 'completed' ? 'paid' : 'warm'} label={e.status} />
-                              {(e.status === 'active' || e.status === 'paused') && (
-                                <button
-                                  type="button"
-                                  className="email-mini-btn"
-                                  onClick={async () => {
-                                    await fetch('/api/sequences/enroll', {
-                                      method: 'PATCH',
-                                      headers: { 'Content-Type': 'application/json' },
-                                      body: JSON.stringify({ event: 'site_visit_booked', leadId: e.leadId }),
-                                    });
-                                    await reload();
-                                    showToast('Stopped sequence (Site visit booked).');
-                                  }}
-                                >
-                                  Mark Visit Booked
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                      <RecordList
+                        empty=""
+                        rows={seqEnr.map((e) => {
+                          const running = e.status === 'active' || e.status === 'paused';
+                          return {
+                            id: e.id,
+                            letters: initials(e.leadName || e.leadEmail),
+                            title: e.leadName || e.leadEmail,
+                            sub: `Step ${Math.min(e.currentStep + 1, seq.steps.length)} of ${seq.steps.length}, ${e.leadEmail}`,
+                            note: e.stoppedReason ? `Stopped: ${capitalise(e.stoppedReason).toLowerCase()}` : undefined,
+                            right: (
+                              <>
+                                <Pill kind={e.status === 'active' ? 'active' : e.status === 'completed' ? 'paid' : 'warm'} label={capitalise(e.status)} />
+                                {running && (
+                                  <button type="button" className="email-mini-btn" onClick={() => stopForVisit(e)}>
+                                    Visit booked
+                                  </button>
+                                )}
+                              </>
+                            ),
+                          };
+                        })}
+                      />
                     )}
                   </DetailCard>
                 );
@@ -398,36 +409,29 @@ function SequencesInner({ status, reloadAddon }: { status: AddonStatusPayload; r
               if (tab === 'logs') {
                 return (
                   <DetailCard
-                    icon="chart"
-                    title="Delivery & Engagement Tracking"
+                    icon="mail"
+                    title="Emails"
                     right={
                       <button type="button" className="btn-edit-action" onClick={runDueSteps} disabled={runningTick}>
                         <Icon name="play" size={14} />
-                        {runningTick ? 'Running...' : 'Run Due Steps'}
+                        {runningTick ? 'Sending...' : 'Send due now'}
                       </button>
                     }
                   >
                     {seqLogs.length === 0 ? (
-                      <div className="state-box state-box-compact">
-                        <div className="state-box-ico"><Icon name="mail" size={18} /></div>
-                        <h4>No emails sent yet</h4>
-                        <p>Scheduled steps will appear here with sent, opened, clicked, replied, bounced, and failed statuses.</p>
-                      </div>
+                      <EmptyState compact icon="mail" title="No emails sent yet" text="Each email appears here with its delivery status." />
                     ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        {seqLogs.map((l) => (
-                          <div key={l.id} className="email-inline-bar" style={{ justifyContent: 'space-between' }}>
-                            <div>
-                              <strong style={{ fontSize: 13 }}>{l.subject}</strong>
-                              <div style={{ fontSize: 12, color: '#64748B' }}>
-                                To: {l.toEmail} · {formatDisplayDate(l.sentAt || l.createdAt)}
-                                {l.errorMessage ? ` · ${l.errorMessage}` : ''}
-                              </div>
-                            </div>
-                            <Pill kind={l.status === 'failed' || l.status === 'bounced' ? 'hot' : l.status === 'replied' ? 'active' : 'scheduled'} label={l.status} />
-                          </div>
-                        ))}
-                      </div>
+                      <RecordList
+                        empty=""
+                        rows={seqLogs.map((l) => ({
+                          id: l.id,
+                          icon: 'mail',
+                          title: l.subject,
+                          sub: `To ${l.toEmail}, ${formatDisplayDate(l.sentAt || l.createdAt)}`,
+                          note: l.errorMessage,
+                          right: <Pill kind={logKind(l.status)} label={capitalise(l.status)} />,
+                        }))}
+                      />
                     )}
                   </DetailCard>
                 );
@@ -437,248 +441,232 @@ function SequencesInner({ status, reloadAddon }: { status: AddonStatusPayload; r
                 <>
                   <StatRow
                     cards={[
-                      { icon: 'send', label: 'Sent', value: String(countStatus('sent') + countStatus('opened') + countStatus('clicked') + countStatus('replied')), tone: 'blue' },
-                      { icon: 'mail', label: 'Opened', value: String(countStatus('opened') + countStatus('clicked') + countStatus('replied')), tone: 'green' },
-                      { icon: 'message', label: 'Replied', value: String(countStatus('replied')), tone: 'purple' },
-                      { icon: 'alertCircle', label: 'Bounced / Failed', value: String(countStatus('bounced') + countStatus('failed')), tone: 'amber' },
+                      { label: 'Sent', value: count('sent', 'opened', 'clicked', 'replied') },
+                      { label: 'Opened', value: count('opened', 'clicked', 'replied') },
+                      { label: 'Replied', value: count('replied') },
+                      { label: 'Bounced or failed', value: count('bounced', 'failed') },
                     ]}
                   />
 
-                  <DetailCard
-                    icon="cog"
-                    title="Sequence Rules & Verified Sender"
-                    right={
-                      <button type="button" className="btn-edit-action" onClick={() => openEdit(seq)}>
-                        <Icon name="edit" size={14} />
-                        Edit
-                      </button>
-                    }
-                  >
+                  <DetailCard icon="mail" title="Steps" right={<EditButton what="sequence" onClick={() => openEdit(seq)} />}>
+                    <ol className="step-list">
+                      {seq.steps.map((st, idx) => (
+                        <li key={st.id}>
+                          <h4>{st.subjectTpl || 'No subject yet'}</h4>
+                          <p>{delayText(st.delayDays, st.delayHours, idx === 0)}</p>
+                          <div className="email-preview-html" dangerouslySetInnerHTML={{ __html: st.bodyHtmlTpl }} />
+                        </li>
+                      ))}
+                    </ol>
+                  </DetailCard>
+
+                  <DetailCard icon="cog" title="Sending rules">
                     <DetailGrid
                       pairs={[
-                        ['Daily Limit', `${seq.dailyLimit} emails/day`],
-                        ['Stop on Reply', seq.stopOnReply ? 'Yes' : 'No'],
-                        ['Stop on Site Visit', seq.stopOnSiteVisit ? 'Yes' : 'No'],
-                        ['Stop on Unsubscribe', seq.stopOnUnsubscribe ? 'Yes' : 'No'],
-                        ['Verified Sender', status.account.senderVerified ? `${status.account.senderName} <${status.account.senderEmail}>` : 'Not configured'],
-                        ['Today Sent', `${status.usage.todaySent} / ${status.account.dailyEmailLimit}`],
+                        ['Daily Limit', `${seq.dailyLimit} emails`],
+                        ['Sent Today', `${status.usage.todaySent} of ${status.account.dailyEmailLimit}`],
+                        [
+                          'Stops On',
+                          [seq.stopOnReply && 'Reply', seq.stopOnSiteVisit && 'Site visit booked', seq.stopOnUnsubscribe && 'Unsubscribe'].filter(Boolean).join(', ') || 'Nothing',
+                        ],
+                        ['Sender', status.account.senderVerified ? `${status.account.senderName} <${status.account.senderEmail}>` : 'Not set'],
                       ]}
                     />
                     {!status.account.senderVerified && (
-                      <div className="email-inline-bar" style={{ marginTop: 12 }}>
-                        <input
-                          type="email"
-                          value={senderEmailInput}
-                          onChange={(e) => setSenderEmailInput(e.target.value)}
-                          placeholder="Enter verified sender email (e.g. you@yourdomain.com)"
-                        />
-                        <button
-                          type="button"
-                          className="btn-primary-desktop"
-                          style={{ height: 32, padding: '0 12px' }}
-                          onClick={async () => {
-                            if (!senderEmailInput.trim()) return;
-                            await fetch('/api/addon/status', {
-                              method: 'PATCH',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ senderEmail: senderEmailInput.trim() }),
-                            });
-                            setSenderEmailInput('');
-                            await reloadAddon();
-                            showToast('Sender verified.');
-                          }}
-                        >
-                          Save Sender
-                        </button>
-                      </div>
+                      <SenderSetup
+                        onSaved={async () => {
+                          await reloadAddon();
+                          showToast('Sender saved.');
+                        }}
+                      />
                     )}
                   </DetailCard>
-
-                  {seq.steps.map((st, idx) => (
-                    <DetailCard
-                      key={st.id}
-                      icon="mail"
-                      title={`Step ${idx + 1}: ${st.subjectTpl || 'Untitled'}`}
-                      right={<Pill kind="scheduled" label={idx === 0 && st.delayDays === 0 && st.delayHours === 0 ? 'Immediate' : `+${st.delayDays}d ${st.delayHours}h`} />}
-                    >
-                      <div style={{ fontSize: 13, color: '#334155', lineHeight: 1.55 }} dangerouslySetInnerHTML={{ __html: st.bodyHtmlTpl }} />
-                    </DetailCard>
-                  ))}
                 </>
               );
             },
             foot: {
-              primary: { label: 'Enrol Leads', icon: 'userPlus', onClick: () => setEnrolTarget(seq) },
+              primary: { label: 'Enrol Leads', icon: 'userPlus', onClick: () => openEnrol(seq) },
               quick: [
                 {
                   label: seq.status === 'active' ? 'Pause' : 'Activate',
                   icon: seq.status === 'active' ? 'pause' : 'play',
-                  tone: 'call',
+                  tone: 'fwd',
                   onClick: () => togglePause(seq),
                 },
-                { label: 'Duplicate', icon: 'copy', tone: 'msg', onClick: () => duplicateSequence(seq) },
-                { label: 'Run Due', icon: 'send', tone: 'fwd', onClick: runDueSteps },
-                { label: 'More', icon: 'more', tone: 'more', onClick: () => openEdit(seq) },
+                { label: 'Edit', icon: 'edit', tone: 'fwd', onClick: () => openEdit(seq) },
+                { label: 'Send due', icon: 'send', tone: 'fwd', disabled: runningTick, onClick: runDueSteps },
               ],
             },
           };
         }}
       />
 
-      {builderOpen && (
-        <div className="modal-overlay item-dialog-overlay sheet-overlay open" onClick={(e) => e.target === e.currentTarget && setBuilderOpen(false)}>
-          <div className="modal-card item-dialog" style={{ maxWidth: 740 }} role="dialog" aria-modal="true" aria-label="Sequence Builder">
-            <div className="modal-header">
-              <div>
-                <h3>{editingId ? 'Edit Sequence' : 'Create Sequence'}</h3>
-                <p className="modal-sub">Configure multi-step delays, variables, and auto-stop rules.</p>
-              </div>
-              <button type="button" className="sheet-close-btn" aria-label="Close" onClick={() => setBuilderOpen(false)}>
-                <Icon name="close" size={16} stroke={2.5} />
-              </button>
-            </div>
-            <form onSubmit={handleSaveSequence}>
-              <div className="modal-body" style={{ maxHeight: '72vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div className="form-row-2">
-                  <div className="form-group">
-                    <label>Sequence Name</label>
-                    <input type="text" required value={seqName} onChange={(e) => setSeqName(e.target.value)} placeholder="e.g. 2 BHK Wakad Buyer Nurture" />
-                  </div>
-                  <div className="form-group">
-                    <label>Daily Limit</label>
-                    <input type="number" min={1} max={500} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value || 50))} />
-                  </div>
-                </div>
-
-                <div className="form-row-2">
-                  <div className="form-group">
-                    <label>Status</label>
-                    <select value={seqStatus} onChange={(e) => setSeqStatus(e.target.value as any)}>
-                      <option value="active">Active</option>
-                      <option value="paused">Paused</option>
-                      <option value="draft">Draft</option>
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label>Auto-Stop Rules</label>
-                    <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', paddingTop: 6, fontSize: 12.5 }}>
-                      <label><input type="checkbox" checked={stopOnReply} onChange={(e) => setStopOnReply(e.target.checked)} /> Reply</label>
-                      <label><input type="checkbox" checked={stopOnSiteVisit} onChange={(e) => setStopOnSiteVisit(e.target.checked)} /> Site Visit</label>
-                      <label><input type="checkbox" checked={stopOnUnsubscribe} onChange={(e) => setStopOnUnsubscribe(e.target.checked)} /> Unsubscribe</label>
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', borderBottom: '1px solid #E2E8F0', paddingBottom: 8 }}>
-                  {steps.map((st, idx) => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      className={`email-mini-btn ${idx === activeStepIdx ? 'is-active' : ''}`}
-                      onClick={() => setActiveStepIdx(idx)}
-                    >
-                      Step {idx + 1}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    className="email-mini-btn"
-                    onClick={() => {
-                      const next = [...steps, BLANK_STEP(steps.length)];
-                      setSteps(next);
-                      setActiveStepIdx(next.length - 1);
-                    }}
-                  >
-                    + Add Step
-                  </button>
-                </div>
-
-                {activeStep && (
-                  <>
-                    <div className="form-row-2">
-                      <div className="form-group">
-                        <label>Delay Days</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={activeStep.delayDays}
-                          onChange={(e) => updateStep(activeStepIdx, { delayDays: Math.max(0, Number(e.target.value || 0)) })}
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label>Delay Hours</label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={23}
-                          value={activeStep.delayHours}
-                          onChange={(e) => updateStep(activeStepIdx, { delayHours: Math.max(0, Number(e.target.value || 0)) })}
-                        />
-                      </div>
-                    </div>
-
-                    <EmailEditor
-                      subject={activeStep.subjectTpl}
-                      bodyHtml={activeStep.bodyHtmlTpl}
-                      attachments={activeStep.attachments}
-                      onChangeSubject={(v) => updateStep(activeStepIdx, { subjectTpl: v })}
-                      onChangeBodyHtml={(v) => updateStep(activeStepIdx, { bodyHtmlTpl: v })}
-                      onChangeAttachments={(v) => updateStep(activeStepIdx, { attachments: v })}
-                      previewContext={{ name: 'Siddharth Kapoor', project: 'Bayview Residences', price: '₹4.5Cr', location: 'Bandra West', configuration: '3 BHK', advisor: status.account.senderName }}
-                    />
-                  </>
-                )}
-              </div>
-              <div className="modal-footer">
-                <button type="button" className="btn-secondary-desktop" onClick={() => setBuilderOpen(false)}>Cancel</button>
-                <button type="submit" className="btn-primary-desktop" disabled={saving}>{saving ? 'Saving...' : 'Save Sequence'}</button>
-              </div>
-            </form>
+      <Modal
+        open={builderOpen}
+        title={editingId ? 'Edit sequence' : 'New sequence'}
+        width={740}
+        onClose={() => setBuilderOpen(false)}
+        footer={
+          <>
+            <button type="button" className="btn-secondary-desktop" onClick={() => setBuilderOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" form={`${fieldId}-builder`} className="btn-primary-desktop" disabled={saving}>
+              {saving ? 'Saving...' : 'Save sequence'}
+            </button>
+          </>
+        }
+      >
+        <form id={`${fieldId}-builder`} className="modal-stack" onSubmit={handleSaveSequence}>
+          <div className="form-group">
+            <label htmlFor={`${fieldId}-name`}>Name</label>
+            <input id={`${fieldId}-name`} type="text" required value={seqName} onChange={(e) => setSeqName(e.target.value)} placeholder="e.g. 2 BHK Wakad buyers" />
           </div>
-        </div>
-      )}
-
-      {enrolTarget && (
-        <div className="modal-overlay item-dialog-overlay sheet-overlay open" onClick={(e) => e.target === e.currentTarget && setEnrolTarget(null)}>
-          <div className="modal-card item-dialog" style={{ maxWidth: 540 }} role="dialog" aria-modal="true" aria-label="Enrol Leads">
-            <div className="modal-header">
-              <div>
-                <h3>Enrol Leads into {enrolTarget.name}</h3>
-                <p className="modal-sub">Duplicate active enrolments are blocked automatically.</p>
-              </div>
-              <button type="button" className="sheet-close-btn" aria-label="Close" onClick={() => setEnrolTarget(null)}>
-                <Icon name="close" size={16} stroke={2.5} />
-              </button>
+          <div className="form-group">
+            <label htmlFor={`${fieldId}-desc`}>Description (optional)</label>
+            <input id={`${fieldId}-desc`} type="text" value={seqDesc} onChange={(e) => setSeqDesc(e.target.value)} />
+          </div>
+          <div className="form-row-2">
+            <div className="form-group">
+              <label htmlFor={`${fieldId}-status`}>Status</label>
+              <span className="field-select">
+                <select id={`${fieldId}-status`} value={seqStatus} onChange={(e) => setSeqStatus(e.target.value as SequenceItem['status'])}>
+                  <option value="active">Active</option>
+                  <option value="paused">Paused</option>
+                  <option value="draft">Draft</option>
+                </select>
+                <Icon name="chevronDown" size={16} />
+              </span>
             </div>
-            <div className="modal-body" style={{ maxHeight: '55vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {allLeads.map((l) => (
-                <label key={l.id} className="email-inline-bar" style={{ cursor: 'pointer' }}>
+            <div className="form-group">
+              <label htmlFor={`${fieldId}-limit`}>Emails a day, at most</label>
+              <input id={`${fieldId}-limit`} type="number" min={1} max={500} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value || 50))} />
+            </div>
+          </div>
+          <fieldset className="check-row">
+            <legend>Stop emailing a lead when they</legend>
+            <label>
+              <input type="checkbox" checked={stopOnReply} onChange={(e) => setStopOnReply(e.target.checked)} /> Reply
+            </label>
+            <label>
+              <input type="checkbox" checked={stopOnSiteVisit} onChange={(e) => setStopOnSiteVisit(e.target.checked)} /> Book a site visit
+            </label>
+            <label>
+              <input type="checkbox" checked={stopOnUnsubscribe} onChange={(e) => setStopOnUnsubscribe(e.target.checked)} /> Unsubscribe
+            </label>
+          </fieldset>
+
+          <div className="step-tabs">
+            {steps.map((st, idx) => (
+              <button key={st.id} type="button" aria-pressed={idx === activeStepIdx} className={`email-mini-btn ${idx === activeStepIdx ? 'is-active' : ''}`} onClick={() => setActiveStepIdx(idx)}>
+                Step {idx + 1}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="email-mini-btn"
+              onClick={() => {
+                setSteps([...steps, BLANK_STEP(steps.length)]);
+                setActiveStepIdx(steps.length);
+              }}
+            >
+              <Icon name="plus" size={13} /> Add step
+            </button>
+            {steps.length > 1 && (
+              <button type="button" className="email-mini-btn step-remove" onClick={() => removeStep(activeStepIdx)}>
+                Remove step {activeStepIdx + 1}
+              </button>
+            )}
+          </div>
+
+          {activeStep && (
+            <React.Fragment key={activeStep.id}>
+              <div className="form-row-2">
+                <div className="form-group">
+                  <label htmlFor={`${fieldId}-days`}>Wait days</label>
+                  <input
+                    id={`${fieldId}-days`}
+                    type="number"
+                    min={0}
+                    value={activeStep.delayDays}
+                    onChange={(e) => updateStep(activeStepIdx, { delayDays: Math.max(0, Number(e.target.value || 0)) })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor={`${fieldId}-hours`}>Wait hours</label>
+                  <input
+                    id={`${fieldId}-hours`}
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={activeStep.delayHours}
+                    onChange={(e) => updateStep(activeStepIdx, { delayHours: Math.max(0, Number(e.target.value || 0)) })}
+                  />
+                </div>
+              </div>
+
+              <EmailEditor
+                subject={activeStep.subjectTpl}
+                bodyHtml={activeStep.bodyHtmlTpl}
+                attachments={activeStep.attachments}
+                onChangeSubject={(v) => updateStep(activeStepIdx, { subjectTpl: v })}
+                onChangeBodyHtml={(v) => updateStep(activeStepIdx, { bodyHtmlTpl: v })}
+                onChangeAttachments={(v) => updateStep(activeStepIdx, { attachments: v })}
+                previewContext={{ name: 'Siddharth Kapoor', project: 'Bayview Residences', price: '₹4.5Cr', location: 'Bandra West', configuration: '3 BHK', advisor: status.account.senderName }}
+              />
+            </React.Fragment>
+          )}
+        </form>
+      </Modal>
+
+      <Modal
+        open={!!enrolTarget}
+        title={`Enrol leads in ${enrolTarget?.name || 'sequence'}`}
+        width={540}
+        onClose={() => setEnrolTarget(null)}
+        footer={
+          <>
+            <button type="button" className="btn-secondary-desktop" onClick={() => setEnrolTarget(null)}>
+              Cancel
+            </button>
+            <button type="button" className="btn-primary-desktop" disabled={enrolling || !pickedCount} onClick={handleEnrol}>
+              {enrolling ? 'Enrolling...' : pickedCount ? `Enrol ${plural(pickedCount, 'lead')}` : 'Enrol leads'}
+            </button>
+          </>
+        }
+      >
+        <div className="compact-search-bar">
+          <Icon name="search" size={15} />
+          <input type="text" value={leadQuery} onChange={(e) => setLeadQuery(e.target.value)} placeholder="Search leads..." aria-label="Search leads" />
+        </div>
+        {leadChoices.length ? (
+          <ul className="pick-list">
+            {leadChoices.map((l) => (
+              <li key={l.id}>
+                <label className={l.email ? '' : 'is-disabled'}>
                   <input
                     type="checkbox"
+                    disabled={!l.email}
                     checked={!!selectedLeadIds[l.id]}
                     onChange={(e) => setSelectedLeadIds((p) => ({ ...p, [l.id]: e.target.checked }))}
                   />
-                  <div style={{ flex: 1 }}>
-                    <strong style={{ fontSize: 13 }}>{l.name}</strong>
-                    <div style={{ fontSize: 12, color: '#64748B' }}>{l.email || 'No email'} · {l.configuration} {l.propertyType}</div>
-                  </div>
+                  <span>
+                    <b>{l.name}</b>
+                    <small>{l.email || 'No email address, so this lead cannot be enrolled'}</small>
+                  </span>
                 </label>
-              ))}
-            </div>
-            <div className="modal-footer">
-              <button type="button" className="btn-secondary-desktop" onClick={() => setEnrolTarget(null)}>Cancel</button>
-              <button type="button" className="btn-primary-desktop" disabled={enrolling} onClick={handleEnrol}>
-                {enrolling ? 'Enrolling...' : 'Enrol Selected'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="sp-none">No leads match this search.</p>
+        )}
+      </Modal>
 
       <ConfirmDialog
         open={!!deleteTarget}
         title={`Delete ${deleteTarget?.name || 'sequence'}?`}
-        text="This deletes the sequence and its active enrolments."
+        text="This deletes the sequence and stops its emails to every enrolled lead."
         confirm="Delete"
         danger
         onConfirm={async () => {
@@ -695,13 +683,11 @@ function SequencesInner({ status, reloadAddon }: { status: AddonStatusPayload; r
 }
 
 export default function SequencesPage() {
+  // On phones the page title is in the top bar.
+  const heading = useShell().layout === 'mobile' ? 'h2' : 'h1';
   return (
     <Suspense fallback={null}>
-      <div style={{ padding: 0 }}>
-        <AddonGate featureTitle="Email Sequences">
-          {({ status, reload }) => <SequencesInner status={status} reloadAddon={reload} />}
-        </AddonGate>
-      </div>
+      <AddonGate featureTitle="email sequences" heading={heading}>{({ status, reload }) => <SequencesInner status={status} reloadAddon={reload} />}</AddonGate>
     </Suspense>
   );
 }

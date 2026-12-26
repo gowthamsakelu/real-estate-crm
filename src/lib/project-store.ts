@@ -1,3 +1,5 @@
+import { emitStoreChange } from './store-events';
+
 export type ProjectStatus = 'ready' | 'under_construction' | 'new_launch';
 
 export interface ProjectItem {
@@ -168,6 +170,7 @@ export function readProjects(): ProjectItem[] {
 export function writeProjects(list: ProjectItem[]) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    emitStoreChange();
   } catch {
     /* ignore */
   }

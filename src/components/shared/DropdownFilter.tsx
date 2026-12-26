@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Icon } from '@/lib/icons';
 
 export interface DropdownOption {
@@ -24,59 +24,94 @@ export function DropdownFilter({
   iconName?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const listId = useId();
+
+  const selected = Math.max(0, options.findIndex((o) => o.value === value));
+  const current = options[selected];
 
   useEffect(() => {
     if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    const onDown = (e: PointerEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
   }, [open]);
 
-  const current = options.find((o) => o.value === value) || options[0];
+  useEffect(() => {
+    if (open) listRef.current?.children[active]?.scrollIntoView({ block: 'nearest' });
+  }, [open, active]);
+
+  const show = () => {
+    setActive(selected);
+    setOpen(true);
+  };
+
+  const pick = (index: number) => {
+    onChange(options[index].value);
+    setOpen(false);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!open) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        show();
+      }
+      return;
+    }
+    const last = options.length - 1;
+    const move: Record<string, number> = { ArrowDown: Math.min(active + 1, last), ArrowUp: Math.max(active - 1, 0), Home: 0, End: last };
+    if (e.key in move) {
+      e.preventDefault();
+      setActive(move[e.key]);
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      pick(active);
+    } else if (e.key === 'Escape') {
+      // Close the list only, not the dialog around it.
+      e.preventDefault();
+      setOpen(false);
+    } else if (e.key === 'Tab') {
+      setOpen(false);
+    }
+  };
 
   return (
     <div ref={wrapRef} className={`dd-filter ${compact ? 'dd-compact' : ''}`}>
       <button
         type="button"
-        className="dd-trigger"
+        role="combobox"
+        className={`dd-trigger ${value ? 'has-value' : ''}`}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={listId}
+        aria-activedescendant={open ? `${listId}-${active}` : undefined}
         aria-label={`${ariaLabel}: ${current?.label || 'All'}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => (open ? setOpen(false) : show())}
+        onKeyDown={onKeyDown}
       >
         <Icon name={iconName} size={15} />
         <span className="dd-label">{current?.label || 'All'}</span>
         <Icon name="chevronDown" size={13} stroke={2.5} />
       </button>
-      <ul className="dd-list" role="listbox" aria-label={ariaLabel} hidden={!open} style={open ? { position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 1300 } : undefined}>
-        {options.map((opt) => {
-          const active = opt.value === value;
-          return (
-            <li
-              key={opt.value}
-              role="option"
-              tabIndex={-1}
-              aria-selected={active}
-              className={active ? 'selected' : ''}
-              onClick={() => {
-                onChange(opt.value);
-                setOpen(false);
-              }}
-            >
-              <span>{opt.label}</span>
-            </li>
-          );
-        })}
+      <ul ref={listRef} id={listId} className="dd-list" role="listbox" aria-label={ariaLabel} hidden={!open}>
+        {options.map((opt, index) => (
+          <li
+            key={opt.value}
+            id={`${listId}-${index}`}
+            role="option"
+            aria-selected={opt.value === value}
+            className={`${opt.value === value ? 'selected' : ''} ${index === active ? 'is-active' : ''}`}
+            onPointerMove={() => setActive(index)}
+            onClick={() => pick(index)}
+          >
+            <span>{opt.label}</span>
+          </li>
+        ))}
       </ul>
     </div>
   );

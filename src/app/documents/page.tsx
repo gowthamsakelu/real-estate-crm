@@ -3,9 +3,11 @@
 import React, { Suspense, useState } from 'react';
 import { useShell } from '@/components/shared/AppShell';
 import { SplitPage } from '@/components/shared/SplitPage';
-import { DetailCard, DetailGrid, OverviewCard, Pill, StatRow } from '@/components/shared/PageUi';
+import { DetailCard, DetailGrid, OverviewCard, Pill } from '@/components/shared/PageUi';
 import { WizardModal, type WizardStep } from '@/components/shared/WizardModal';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
+import { openWhatsApp } from '@/lib/contact';
+import { shortDate } from '@/lib/format';
 import { Icon } from '@/lib/icons';
 import { plural } from '@/lib/lead-store';
 
@@ -35,7 +37,7 @@ const INITIAL_DOCS: DocRecord[] = [
     status: 'Verified',
     validUntil: '2028-12-31',
     uploadedBy: 'Meera Iyer (Legal)',
-    fileMeta: 'PDF · 2.4 MB',
+    fileMeta: 'PDF, 2.4 MB',
     notes: 'MahaRERA registration verified with quarterly progress updates filed.',
   },
   {
@@ -47,7 +49,7 @@ const INITIAL_DOCS: DocRecord[] = [
     status: 'Pending',
     validUntil: '2027-01-15',
     uploadedBy: 'Priya Menon',
-    fileMeta: 'DOCX · 1.8 MB',
+    fileMeta: 'DOCX, 1.8 MB',
     notes: 'Draft shared with buyer legal counsel; awaiting stamp duty franking.',
   },
   {
@@ -59,7 +61,7 @@ const INITIAL_DOCS: DocRecord[] = [
     status: 'Verified',
     validUntil: 'N/A',
     uploadedBy: 'Aarav Kulkarni',
-    fileMeta: 'PDF · 3.1 MB',
+    fileMeta: 'PDF, 3.1 MB',
     notes: 'PAN, Aadhaar, and cancelled cheque verified for booking allotment.',
   },
   {
@@ -71,7 +73,7 @@ const INITIAL_DOCS: DocRecord[] = [
     status: 'Expiring',
     validUntil: '2027-01-05',
     uploadedBy: 'Meera Iyer (Legal)',
-    fileMeta: 'PDF · 5.6 MB',
+    fileMeta: 'PDF, 5.6 MB',
     notes: '30-year title search report; annual encumbrance renewal due in January.',
   },
   {
@@ -83,7 +85,7 @@ const INITIAL_DOCS: DocRecord[] = [
     status: 'Verified',
     validUntil: 'Permanent',
     uploadedBy: 'Vikramjit Nair',
-    fileMeta: 'PDF · 4.0 MB',
+    fileMeta: 'PDF, 4.0 MB',
     notes: 'BBMP Occupation Certificate & fire NOC verified.',
   },
 ];
@@ -91,7 +93,7 @@ const INITIAL_DOCS: DocRecord[] = [
 const WIZARD_STEPS: WizardStep[] = [
   {
     label: 'Document',
-    title: 'Add Document / RERA Record',
+    title: 'Document or RERA record',
     sub: 'Document title, category, linked project or deal, and RERA details.',
     fields: [
       { key: 'title', type: 'text', label: 'Document title', placeholder: 'e.g. MahaRERA Registration Certificate', max: 120 },
@@ -106,11 +108,25 @@ const WIZARD_STEPS: WizardStep[] = [
   },
 ];
 
+const CATEGORY_CODE: Record<DocCategory, string> = { 'RERA Certificate': 'RE', Agreement: 'AG', KYC: 'KY', 'Title Papers': 'TP', Approvals: 'AP' };
+
+const validity = (until: string) => (/^\d{4}-/.test(until) ? `Valid until ${shortDate(until)}` : until === 'Permanent' ? 'Permanent' : 'No expiry date');
+
 function DocumentsContent() {
   const { showToast } = useShell();
   const [docs, setDocs] = useState<DocRecord[]>(INITIAL_DOCS);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DocRecord | null>(null);
+
+  const markVerified = (doc: DocRecord) => {
+    setDocs((prev) => prev.map((d) => (d.id === doc.id ? { ...d, status: 'Verified' } : d)));
+    showToast(`${doc.title} marked Verified.`);
+  };
+
+  const shareDetails = (doc: DocRecord) => {
+    const lines = [`*${doc.title}*`, `${doc.category}, ${doc.projectOrDeal}`, doc.reraNumber !== '—' ? `RERA: ${doc.reraNumber}` : '', `Status: ${doc.status}`];
+    openWhatsApp('', lines.filter(Boolean).join('\n'));
+  };
 
   const statusPill = (s: DocStatus) => (s === 'Verified' ? 'active' : s === 'Pending' ? 'warm' : 'hot');
 
@@ -120,89 +136,72 @@ function DocumentsContent() {
         pageKey="documents"
         listTitle="Documents & RERA"
         pluralLabel="Documents"
+        singularLabel="Document"
         addLabel="Add Document"
         searchPlaceholder="Search document, RERA ID, project..."
-        subtitle={(list) => `${plural(list.length, 'document')} · ${list.filter((d) => d.status === 'Verified').length} verified`}
+        subtitle={(list) => `${plural(list.length, 'document')}, ${list.filter((d) => d.status === 'Verified').length} verified`}
         items={docs}
         onAdd={() => setWizardOpen(true)}
         tabs={[
           { key: 'all', label: 'All', test: () => true },
           { key: 'Verified', label: 'Verified', test: (i) => i.status === 'Verified' },
           { key: 'Pending', label: 'Pending', test: (i) => i.status === 'Pending' },
+          { key: 'Expiring', label: 'Expiring', test: (i) => i.status === 'Expiring' },
           { key: 'RERA', label: 'RERA', test: (i) => i.category === 'RERA Certificate' },
         ]}
-        filterAllLabel="All Categories"
+        filterAllLabel="All categories"
         filterOptions={['RERA Certificate', 'Agreement', 'KYC', 'Title Papers', 'Approvals'].map((c) => ({ value: c, label: c }))}
         filterTest={(i, val) => i.category === val}
         searchText={(i) => `${i.id} ${i.title} ${i.category} ${i.projectOrDeal} ${i.reraNumber}`}
         renderRow={(i) => ({
-          tile: i.category.slice(0, 2).toUpperCase(),
+          tile: CATEGORY_CODE[i.category],
           name: i.title,
           pill: <Pill kind={statusPill(i.status)} label={i.status} />,
-          sub: `${i.category} · ${i.projectOrDeal}`,
-          meta: `${i.reraNumber !== '—' ? `RERA: ${i.reraNumber}` : i.fileMeta} • ${i.uploadedBy}`,
+          sub: `${i.category}, ${i.projectOrDeal}`,
+          meta: [validity(i.validUntil), i.uploadedBy],
         })}
         renderDetail={(i) => ({
           head: {
             avatar: <Icon name="note" size={24} stroke={2} />,
             title: i.title,
             pill: <Pill kind={statusPill(i.status)} label={i.status} />,
-            subtitle: `${i.category} · ${i.projectOrDeal}`,
+            subtitle: `${i.category}, ${i.projectOrDeal}`,
             chips: [
-              { icon: 'pin', text: i.reraNumber !== '—' ? `RERA: ${i.reraNumber}` : 'No RERA ID' },
-              { icon: 'calendar', text: `Valid: ${i.validUntil}` },
+              { icon: 'note', text: i.reraNumber !== '—' ? `RERA ${i.reraNumber}` : 'No RERA ID' },
+              { icon: 'calendar', text: validity(i.validUntil) },
               { icon: 'user', text: i.uploadedBy },
             ],
           },
           tabs: [{ key: 'overview', label: 'Overview' }],
           body: () => (
             <>
-              <StatRow
-                cards={[
-                  { icon: 'note', label: 'Category', value: i.category, tone: 'blue' },
-                  { icon: 'checkCircle', label: 'Status', value: i.status, tone: 'green' },
-                  { icon: 'calendar', label: 'Valid Until', value: i.validUntil, tone: 'amber' },
-                  { icon: 'user', label: 'Uploaded By', value: i.uploadedBy.split(' ')[0], tone: 'purple' },
-                ]}
-              />
-              <DetailCard icon="note" title="Document & RERA Details">
+              <DetailCard icon="note" title="Details">
                 <DetailGrid
                   pairs={[
                     ['Document ID', i.id],
                     ['Category', i.category],
                     ['Project / Deal', i.projectOrDeal],
                     ['RERA Registration', i.reraNumber],
-                    ['File Info', i.fileMeta],
-                    ['Verification Status', i.status],
+                    ['File', i.fileMeta],
+                    ['Uploaded By', i.uploadedBy],
                   ]}
                 />
               </DetailCard>
-              <OverviewCard text={i.notes} title="Compliance & Legal Notes" />
+              <OverviewCard text={i.notes} title="Notes" />
             </>
           ),
           foot: {
-            primary: {
-              label: i.status === 'Verified' ? 'Verified' : 'Mark Verified',
-              icon: 'checkCircle',
-              onClick: () => {
-                setDocs((prev) => prev.map((d) => (d.id === i.id ? { ...d, status: 'Verified' } : d)));
-                showToast(`${i.title} marked Verified.`);
-              },
-            },
-            quick: [
-              { label: 'Share', icon: 'whatsapp', tone: 'msg', onClick: () => showToast('Document link copied for sharing.') },
-              { label: 'More', icon: 'more', tone: 'more', onClick: () => {} },
-            ],
+            primary: i.status === 'Verified' ? { label: 'Share details', icon: 'whatsapp', onClick: () => shareDetails(i) } : { label: 'Mark Verified', icon: 'checkCircle', onClick: () => markVerified(i) },
+            quick: i.status === 'Verified' ? [] : [{ label: 'Share details', icon: 'whatsapp', tone: 'msg', onClick: () => shareDetails(i) }],
           },
         })}
-        rowMenu={() => [
-          { key: 'verify', label: 'Mark Verified', icon: 'checkCircle' },
+        rowMenu={(i) => [
+          ...(i.status === 'Verified' ? [] : [{ key: 'verify', label: 'Mark Verified', icon: 'checkCircle' }]),
           { key: 'delete', label: 'Delete Document', icon: 'trash', danger: true },
         ]}
         onRowMenu={(key, item) => {
           if (key === 'verify') {
-            setDocs((prev) => prev.map((d) => (d.id === item.id ? { ...d, status: 'Verified' } : d)));
-            showToast('Document marked Verified.');
+            markVerified(item);
           } else if (key === 'delete') {
             setDeleteTarget(item);
           }
@@ -229,7 +228,7 @@ function DocumentsContent() {
             status: v.status,
             validUntil: v.validUntil.trim() || 'N/A',
             uploadedBy: v.uploadedBy.trim() || 'Estate Admin',
-            fileMeta: 'PDF · 1.5 MB',
+            fileMeta: 'No file attached',
             notes: v.notes.trim(),
           };
           setDocs((prev) => [next, ...prev]);

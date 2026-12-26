@@ -4,11 +4,12 @@ import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'reac
 import { useRouter } from 'next/navigation';
 import { useShell } from '@/components/shared/AppShell';
 import { SplitPage } from '@/components/shared/SplitPage';
-import { DetailCard, DetailGrid, HighlightsCard, OverviewCard, Pill, StatRow } from '@/components/shared/PageUi';
+import { DetailCard, DetailGrid, EditButton, HighlightsCard, OverviewCard, Pill, RecordList, StatRow } from '@/components/shared/PageUi';
 import { WizardModal, type WizardStep } from '@/components/shared/WizardModal';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
+import { openWhatsApp } from '@/lib/contact';
 import { Icon } from '@/lib/icons';
-import { initials, moneyShort, plural, readLeads } from '@/lib/lead-store';
+import { initials, moneyShort, plural, readLeads, STAGE_MAP } from '@/lib/lead-store';
 import { readProperties } from '@/lib/property-store';
 import {
   patchProject,
@@ -112,11 +113,13 @@ function ProjectsContent() {
   const router = useRouter();
   const { showToast } = useShell();
   const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [wizard, setWizard] = useState<{ open: boolean; mode: 'add' | 'edit'; record: ProjectItem | null }>({ open: false, mode: 'add', record: null });
   const [deleteTarget, setDeleteTarget] = useState<ProjectItem | null>(null);
 
   const reload = useCallback(() => {
     setProjects(readProjects());
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -159,11 +162,13 @@ function ProjectsContent() {
     <>
       <SplitPage<ProjectItem>
         pageKey="projects"
-        listTitle="All Projects"
+        listTitle="Projects"
         pluralLabel="Projects"
+        singularLabel="Project"
+        loading={loading}
         addLabel="Add Project"
         searchPlaceholder="Search project, developer, RERA..."
-        subtitle={(items) => `Projects • ${items.length} Total`}
+        subtitle={(items) => `${plural(items.length, 'project')}, ${plural(items.reduce((n, p) => n + p.availableUnits, 0), 'unit')} open`}
         items={projects}
         onAdd={() => setWizard({ open: true, mode: 'add', record: null })}
         tabs={[
@@ -172,7 +177,7 @@ function ProjectsContent() {
           { key: 'under_construction', label: 'Construction', test: (i) => i.status === 'under_construction' },
           { key: 'new_launch', label: 'New Launch', test: (i) => i.status === 'new_launch' },
         ]}
-        filterAllLabel="All Cities"
+        filterAllLabel="All cities"
         filterOptions={cityOptions}
         filterTest={(i, val) => i.city === val}
         searchText={(i) => `${i.id} ${i.name} ${i.developer} ${i.location} ${i.city} ${i.reraId} ${i.configurations}`}
@@ -182,8 +187,8 @@ function ProjectsContent() {
             tile: initials(i.name),
             name: i.name,
             pill: <Pill kind={st.pill} label={st.label} />,
-            sub: `${i.developer} · ${i.location}`,
-            meta: `From ${moneyShort(i.startingPrice)}   •   ${plural(i.availableUnits, 'unit')} open`,
+            sub: [i.developer, i.location].filter(Boolean).join(', '),
+            meta: [`From ${moneyShort(i.startingPrice)}`, `${plural(i.availableUnits, 'unit')} open`],
           };
         }}
         renderDetail={(i) => {
@@ -199,11 +204,11 @@ function ProjectsContent() {
               avatar: <Icon name="layers" size={24} stroke={2} />,
               title: i.name,
               pill: <Pill kind={st.pill} label={st.label} />,
-              subtitle: `${i.developer} · ${i.location}`,
+              subtitle: [i.developer, i.location].filter(Boolean).join(', '),
               chips: [
                 { icon: 'building', text: i.configurations || i.propertyType },
-                { icon: 'chart', text: `From ${moneyShort(i.startingPrice)}` },
-                { icon: 'pin', text: i.reraId || 'RERA Pending' },
+                { icon: 'rupee', text: `From ${moneyShort(i.startingPrice)}` },
+                { icon: 'note', text: i.reraId ? `RERA ${i.reraId}` : 'RERA pending' },
               ],
             },
             tabs: [
@@ -214,67 +219,41 @@ function ProjectsContent() {
             body: (tab) => {
               if (tab === 'units') {
                 return (
-                  <DetailCard icon="building" title="Listed Units in Project">
-                    {units.length ? (
-                      <div className="sp-group">
-                        {units.map((u) => (
-                          <div
-                            key={u.id}
-                            className="sp-linkrow"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => router.push(`/properties?selected=${encodeURIComponent(u.id)}`)}
-                          >
-                            <span className="sp-tile sp-tile-sm">
-                              <Icon name="building" size={18} />
-                            </span>
-                            <div className="sp-linkrow-text">
-                              <b>{u.name}</b>
-                              <small>
-                                {u.configuration} · {u.areaSqFt.toLocaleString('en-IN')} sq.ft · {u.possession}
-                              </small>
-                            </div>
-                            <div className="sp-linkrow-right">
-                              <b>{moneyShort(u.price)}</b>
-                              <small>{u.status === 'active' ? 'Active' : 'Draft'}</small>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="sp-none">No individual units listed under this project yet.</p>
-                    )}
+                  <DetailCard icon="building" title="Listed units">
+                    <RecordList
+                      empty="No properties are listed under this project yet."
+                      rows={units.map((u) => ({
+                        id: u.id,
+                        icon: 'building',
+                        title: u.name,
+                        sub: `${u.configuration}, ${u.areaSqFt.toLocaleString('en-IN')} sq.ft, ${u.possession}`,
+                        value: moneyShort(u.price),
+                        right: <small>{u.status === 'active' ? 'Active' : 'Draft'}</small>,
+                        href: `/properties?selected=${encodeURIComponent(u.id)}`,
+                      }))}
+                    />
                   </DetailCard>
                 );
               }
               if (tab === 'leads') {
                 return (
-                  <DetailCard icon="users" title="Interested Leads">
-                    {matchedLeads.length ? (
-                      <div className="sp-group">
-                        {matchedLeads.map((l) => (
-                          <div
-                            key={l.id}
-                            className="sp-linkrow"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => router.push(`/leads?selected=${encodeURIComponent(l.id)}`)}
-                          >
-                            <span className="sp-tile sp-tile-sm">{initials(l.name)}</span>
-                            <div className="sp-linkrow-text">
-                              <b>{l.name}</b>
-                              <small>
-                                {l.configuration} {l.propertyType} · {l.preferredLocation}
-                              </small>
-                            </div>
-                            <div className="sp-linkrow-right">
-                              <b>{l.status.toUpperCase()}</b>
-                              <small>{l.assignedToName || 'Unassigned'}</small>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="sp-none">No matching leads yet.</p>
-                    )}
+                  <DetailCard icon="users" title="Matching leads">
+                    <RecordList
+                      empty="No leads match this project's type or city yet."
+                      rows={matchedLeads.map((l) => ({
+                        id: l.id,
+                        letters: initials(l.name),
+                        title: l.name,
+                        sub: `${l.configuration} ${l.propertyType}, ${l.preferredLocation}`,
+                        right: (
+                          <>
+                            <Pill kind={STAGE_MAP[l.status].pill} label={STAGE_MAP[l.status].label} />
+                            <small>{l.assignedToName || 'Unassigned'}</small>
+                          </>
+                        ),
+                        href: `/leads?selected=${encodeURIComponent(l.id)}`,
+                      }))}
+                    />
                   </DetailCard>
                 );
               }
@@ -282,26 +261,16 @@ function ProjectsContent() {
                 <>
                   <StatRow
                     cards={[
-                      { icon: 'chart', label: 'Starting Price', value: moneyShort(i.startingPrice), tone: 'amber' },
-                      { icon: 'building', label: 'Available Units', value: String(i.availableUnits), tone: 'green' },
-                      { icon: 'layers', label: 'Total Units', value: String(i.totalUnits), tone: 'blue' },
-                      { icon: 'users', label: 'Matched Leads', value: String(matchedLeads.length), tone: 'purple' },
+                      { label: 'Starting price', value: moneyShort(i.startingPrice) },
+                      { label: 'Units open', value: String(i.availableUnits) },
+                      { label: 'Total units', value: String(i.totalUnits) },
+                      { label: 'Matching leads', value: String(matchedLeads.length) },
                     ]}
                   />
                   <DetailCard
                     icon="layers"
-                    title="Project Specifications"
-                    right={
-                      <button
-                        type="button"
-                        className="btn-edit-action"
-                        title="Edit Project"
-                        onClick={() => setWizard({ open: true, mode: 'edit', record: i })}
-                      >
-                        <Icon name="edit" size={14} />
-                        Edit
-                      </button>
-                    }
+                    title="Specifications"
+                    right={<EditButton what="project" onClick={() => setWizard({ open: true, mode: 'edit', record: i })} />}
                   >
                     <DetailGrid
                       pairs={[
@@ -316,26 +285,23 @@ function ProjectsContent() {
                       ]}
                     />
                   </DetailCard>
-                  <OverviewCard text={i.description} title="Project Overview" />
-                  <HighlightsCard items={i.amenities} title="Project Amenities" />
+                  <OverviewCard text={i.description} title="Overview" />
+                  <HighlightsCard items={i.amenities} title="Amenities" />
                 </>
               );
             },
             foot: {
-              primary: { label: 'View Properties', icon: 'building', onClick: () => router.push('/properties') },
+              primary: { label: 'View Properties', icon: 'building', onClick: () => router.push(`/properties?project=${encodeURIComponent(i.name)}`) },
               quick: [
                 { label: 'Edit', icon: 'edit', tone: 'fwd', onClick: () => setWizard({ open: true, mode: 'edit', record: i }) },
-                { label: 'Site Visit', icon: 'calendar', tone: 'call', onClick: () => router.push('/site-visits') },
+                { label: 'Site Visit', icon: 'calendar', tone: 'call', onClick: () => router.push(`/site-visits?schedule=${encodeURIComponent(i.name)}&location=${encodeURIComponent(i.location)}`) },
                 {
                   label: 'Share',
                   icon: 'whatsapp',
                   tone: 'msg',
-                  onClick: () => {
-                    const msg = encodeURIComponent(`*${i.name}* by ${i.developer}\nLocation: ${i.location}\nConfigs: ${i.configurations}\nStarting: ${moneyShort(i.startingPrice)}\nRERA: ${i.reraId}`);
-                    window.open(`https://wa.me/?text=${msg}`, '_blank', 'noopener');
-                  },
+                  onClick: () =>
+                    openWhatsApp('', `*${i.name}* by ${i.developer}\nLocation: ${i.location}\nConfigs: ${i.configurations}\nStarting: ${moneyShort(i.startingPrice)}\nRERA: ${i.reraId}`),
                 },
-                { label: 'More', icon: 'more', tone: 'more', onClick: () => {} },
               ],
             },
           };
@@ -344,7 +310,7 @@ function ProjectsContent() {
           [
             { key: 'ready', label: 'Mark Ready to Move', icon: 'checkCircle' },
             { key: 'under_construction', label: 'Mark Under Construction', icon: 'clock' },
-            { key: 'new_launch', label: 'Mark New Launch', icon: 'sparkles' },
+            { key: 'new_launch', label: 'Mark New Launch', icon: 'star' },
             { key: 'edit', label: 'Edit Project', icon: 'edit' },
             { key: 'delete', label: 'Delete Project', icon: 'trash', danger: true },
           ].filter((m) => m.key !== i.status)

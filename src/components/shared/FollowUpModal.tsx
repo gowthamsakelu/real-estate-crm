@@ -2,13 +2,14 @@
 
 import React, { useState } from 'react';
 import { Icon } from '@/lib/icons';
+import { isoDate, shortDate, to12h } from '@/lib/format';
 import { DropdownFilter } from './DropdownFilter';
+import { useDialog } from './useDialog';
 
 const OUTCOMES = ['Connected', 'No answer', 'Busy', 'Call back later', 'Wrong number'];
 const MAX = 500;
 
 const pad = (n: number) => String(n).padStart(2, '0');
-const isoDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 export function FollowUpModal({
   open,
@@ -34,6 +35,8 @@ export function FollowUpModal({
   const [comment, setComment] = useState('');
   const [error, setError] = useState('');
 
+  const dialogRef = useDialog(open, onClose);
+
   if (!open) return null;
 
   const handleSave = () => {
@@ -49,17 +52,17 @@ export function FollowUpModal({
   return (
     <div
       className="fu-overlay asg-overlay open"
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="fu-card asg-sheet" role="dialog" aria-modal="true" aria-labelledby="fu-title">
+      <div ref={dialogRef} className="fu-card asg-sheet" role="dialog" aria-modal="true" aria-labelledby="fu-title">
         <div className="filter-handle" aria-hidden="true" />
         <header className="fu-header">
           <div className="fu-title-col">
-            <h3 id="fu-title">Schedule / Follow-up</h3>
+            <h3 id="fu-title">Log or schedule a follow-up</h3>
             <p className="fu-sub">
-              {subjectName} • {subjectSub}
+              {[subjectName, subjectSub].filter(Boolean).join(', ')}
             </p>
           </div>
           <button type="button" className="sheet-close-btn" aria-label="Close" onClick={onClose}>
@@ -88,7 +91,7 @@ export function FollowUpModal({
 
           {type === 'called' && (
             <div className="fu-field">
-              <label>Call outcome</label>
+              <span className="field-label">Call outcome</span>
               <div className="fu-outcome">
                 <DropdownFilter
                   options={OUTCOMES.map((o) => ({ value: o, label: o }))}
@@ -103,17 +106,17 @@ export function FollowUpModal({
 
           <div className="fu-row">
             <div className="fu-field">
-              <label htmlFor="fu-date">Follow-up Date</label>
+              <label htmlFor="fu-date">{type === 'follow_up' ? 'Follow-up date' : 'Date'}</label>
               <div className="fu-picker">
-                <span className="fu-picker-text">{date || 'Select date'}</span>
+                <span className="fu-picker-text">{date ? shortDate(date) : 'Select date'}</span>
                 <Icon name="calendar" size={16} />
-                <input id="fu-date" type="date" value={date} min={isoDate(now)} onChange={(e) => setDate(e.target.value)} />
+                <input id="fu-date" type="date" value={date} min={type === 'follow_up' ? isoDate(now) : undefined} onChange={(e) => setDate(e.target.value)} />
               </div>
             </div>
             <div className="fu-field">
               <label htmlFor="fu-time">Time</label>
               <div className="fu-picker">
-                <span className="fu-picker-text">{time || 'Select time'}</span>
+                <span className="fu-picker-text">{time ? to12h(time) : 'Select time'}</span>
                 <Icon name="clock" size={16} />
                 <input id="fu-time" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
               </div>
@@ -144,7 +147,7 @@ export function FollowUpModal({
         </div>
         <footer className="fu-footer">
           <button type="button" className="btn-primary-desktop fu-save" onClick={handleSave}>
-            Save Follow-up
+            {type === 'follow_up' ? 'Schedule follow-up' : 'Save entry'}
           </button>
         </footer>
       </div>

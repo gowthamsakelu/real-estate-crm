@@ -1,3 +1,5 @@
+import { emitStoreChange } from './store-events';
+
 export type LeadStage = 'new' | 'contacted' | 'site_visit' | 'warm' | 'hot' | 'converted' | 'lost';
 
 export interface JourneyStep {
@@ -50,6 +52,7 @@ export const initials = (name: string) =>
   String(name || '')
     .trim()
     .split(/\s+/)
+    .filter((n) => /[\p{L}\p{N}]/u.test(n))
     .map((n) => n[0])
     .join('')
     .slice(0, 2)
@@ -64,8 +67,8 @@ export const money = (n: number) => `₹${Number(n || 0).toLocaleString('en-IN',
 
 export const moneyShort = (n: number) => {
   const v = Number(n || 0);
-  if (v >= 1e7) return `₹${+(v / 1e7).toFixed(1)}Cr`;
-  if (v >= 1e5) return `₹${+(v / 1e5).toFixed(1)}L`;
+  if (v >= 1e7) return `₹${+(v / 1e7).toFixed(2)}Cr`;
+  if (v >= 1e5) return `₹${+(v / 1e5).toFixed(2)}L`;
   return money(v);
 };
 
@@ -245,6 +248,7 @@ export function readLeads(): Lead[] {
 export function writeLeads(list: Lead[]) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    emitStoreChange();
   } catch {
     /* ignore */
   }
@@ -269,6 +273,7 @@ function readFollowUps(): StoredFollowUp[] {
 function writeFollowUps(list: StoredFollowUp[]) {
   try {
     localStorage.setItem(FOLLOWUP_KEY, JSON.stringify(list));
+    emitStoreChange();
   } catch {
     /* ignore */
   }

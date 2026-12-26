@@ -1,3 +1,5 @@
+import { emitStoreChange } from './store-events';
+
 export type PropertyStatus = 'active' | 'draft';
 
 export interface PropertyVisit {
@@ -274,6 +276,7 @@ export function readProperties(): PropertyItem[] {
 export function writeProperties(list: PropertyItem[]) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    emitStoreChange();
   } catch {
     /* ignore */
   }

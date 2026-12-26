@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Icon } from '@/lib/icons';
 import {
   EMAIL_VARIABLES,
@@ -14,6 +14,52 @@ export interface SavedEmailTemplate {
   name: string;
   subject: string;
   bodyHtml: string;
+}
+
+/** One field with Save and Cancel. It is not a form, because the editor can sit inside one. */
+function InlineField({
+  label,
+  placeholder,
+  value,
+  busy = false,
+  submitLabel,
+  onChange,
+  onSubmit,
+  onCancel,
+}: {
+  label: string;
+  placeholder: string;
+  value: string;
+  busy?: boolean;
+  submitLabel: string;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="email-inline-bar">
+      <input
+        type="text"
+        autoFocus
+        value={value}
+        placeholder={placeholder}
+        aria-label={label}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            onSubmit();
+          }
+        }}
+      />
+      <button type="button" className="email-mini-btn is-active" disabled={busy || !value.trim()} onClick={onSubmit}>
+        {submitLabel}
+      </button>
+      <button type="button" className="email-mini-btn" onClick={onCancel}>
+        Cancel
+      </button>
+    </div>
+  );
 }
 
 export function EmailEditor({
@@ -37,6 +83,7 @@ export function EmailEditor({
   showVariables?: boolean;
   showTemplates?: boolean;
 }) {
+  const subjectId = useId();
   const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [previewMode, setPreviewMode] = useState(false);
@@ -79,8 +126,7 @@ export function EmailEditor({
     exec('insertText', token);
   };
 
-  const handleApplyLink = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleApplyLink = () => {
     const clean = linkUrl.trim();
     if (clean) {
       const safe = /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
@@ -102,8 +148,7 @@ export function EmailEditor({
     e.target.value = '';
   };
 
-  const handleSaveTemplate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveTemplate = async () => {
     if (!tplName.trim() || !subject.trim()) return;
     setTplBusy(true);
     try {
@@ -128,9 +173,9 @@ export function EmailEditor({
 
   return (
     <div className="email-editor-wrap">
-      <div className="form-group" style={{ marginBottom: 10 }}>
+      <div className="form-group">
         <div className="email-subject-head">
-          <label>Subject</label>
+          <label htmlFor={subjectId}>Subject</label>
           {showTemplates && (
             <div className="email-tpl-controls">
               {templates.length > 0 && (
@@ -165,47 +210,46 @@ export function EmailEditor({
           )}
         </div>
         <input
+          id={subjectId}
           type="text"
           value={previewMode ? renderedSubject : subject}
           readOnly={previewMode}
           onChange={(e) => onChangeSubject(e.target.value)}
-          placeholder="Subject line — supports {name}, {project}, {price}"
+          placeholder="Subject. You can use {name}, {project} or {price}"
         />
       </div>
 
       {saveTplOpen && (
-        <form onSubmit={handleSaveTemplate} className="email-inline-bar">
-          <input
-            type="text"
-            value={tplName}
-            onChange={(e) => setTplName(e.target.value)}
-            placeholder="Template name (e.g. Post-Visit Follow-up)"
-            required
-          />
-          <button type="submit" className="btn-primary-desktop" disabled={tplBusy} style={{ height: 32, padding: '0 12px' }}>
-            {tplBusy ? 'Saving...' : 'Save'}
-          </button>
-          <button type="button" className="btn-secondary-desktop" onClick={() => setSaveTplOpen(false)} style={{ height: 32, padding: '0 10px' }}>
-            Cancel
-          </button>
-        </form>
+        <InlineField
+          label="Template name"
+          placeholder="Template name, e.g. Post-visit follow-up"
+          value={tplName}
+          busy={tplBusy || !subject.trim()}
+          submitLabel={tplBusy ? 'Saving...' : 'Save'}
+          onChange={setTplName}
+          onSubmit={handleSaveTemplate}
+          onCancel={() => setSaveTplOpen(false)}
+        />
       )}
 
+      <div className="email-box">
       <div className="email-toolbar" role="toolbar" aria-label="Email formatting">
         <div className="email-toolbar-group">
-          <button type="button" className="email-tool-btn" title="Bold" onClick={() => exec('bold')} disabled={previewMode}>
+          <button type="button" className="email-tool-btn" title="Bold" aria-label="Bold" onClick={() => exec('bold')} disabled={previewMode}>
             <Icon name="bold" size={14} />
           </button>
-          <button type="button" className="email-tool-btn" title="Italic" onClick={() => exec('italic')} disabled={previewMode}>
+          <button type="button" className="email-tool-btn" title="Italic" aria-label="Italic" onClick={() => exec('italic')} disabled={previewMode}>
             <Icon name="italic" size={14} />
           </button>
-          <button type="button" className="email-tool-btn" title="Bulleted List" onClick={() => exec('insertUnorderedList')} disabled={previewMode}>
+          <button type="button" className="email-tool-btn" title="Bulleted list" aria-label="Bulleted list" onClick={() => exec('insertUnorderedList')} disabled={previewMode}>
             <Icon name="list" size={14} />
           </button>
           <button
             type="button"
             className="email-tool-btn"
-            title="Insert Link"
+            title="Insert link"
+            aria-label="Insert link"
+            aria-expanded={linkPromptOpen}
             onClick={() => setLinkPromptOpen((v) => !v)}
             disabled={previewMode}
           >
@@ -216,12 +260,13 @@ export function EmailEditor({
               <button
                 type="button"
                 className="email-tool-btn"
-                title="Attach Brochure / Document"
+                title="Attach a file"
+                aria-label="Attach a file"
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Icon name="paperclip" size={14} />
               </button>
-              <input ref={fileInputRef} type="file" multiple style={{ display: 'none' }} onChange={handleFilePick} />
+              <input ref={fileInputRef} type="file" multiple hidden onChange={handleFilePick} />
             </>
           )}
         </div>
@@ -231,31 +276,25 @@ export function EmailEditor({
           className={`email-mini-btn ${previewMode ? 'is-active' : ''}`}
           onClick={() => setPreviewMode((v) => !v)}
         >
-          {previewMode ? 'Back to Edit' : 'Preview'}
+          {previewMode ? 'Back to editing' : 'Preview'}
         </button>
       </div>
 
       {linkPromptOpen && (
-        <form onSubmit={handleApplyLink} className="email-inline-bar">
-          <input
-            type="text"
-            value={linkUrl}
-            onChange={(e) => setLinkUrl(e.target.value)}
-            placeholder="https://example.com/brochure"
-            required
-          />
-          <button type="submit" className="btn-primary-desktop" style={{ height: 32, padding: '0 12px' }}>
-            Add Link
-          </button>
-          <button type="button" className="btn-secondary-desktop" onClick={() => setLinkPromptOpen(false)} style={{ height: 32, padding: '0 10px' }}>
-            Cancel
-          </button>
-        </form>
+        <InlineField
+          label="Link address"
+          placeholder="https://example.com/brochure"
+          value={linkUrl}
+          submitLabel="Add link"
+          onChange={setLinkUrl}
+          onSubmit={handleApplyLink}
+          onCancel={() => setLinkPromptOpen(false)}
+        />
       )}
 
       {showVariables && !previewMode && (
         <div className="email-var-row">
-          <span className="email-var-label">Variables:</span>
+          <span className="email-var-label">Insert</span>
           {EMAIL_VARIABLES.map((v) => (
             <button
               key={v.key}
@@ -271,22 +310,25 @@ export function EmailEditor({
       )}
 
       {previewMode ? (
-        <div className="email-preview-box">
-          <div className="email-preview-meta">
-            <span>Preview with fallbacks applied</span>
-          </div>
+        <div key="preview" className="email-preview-box">
+          <p className="email-preview-meta">Preview with sample details filled in</p>
           <div className="email-preview-html" dangerouslySetInnerHTML={{ __html: renderedBody || '<p>No content yet.</p>' }} />
         </div>
       ) : (
         <div
+          // The keys keep React from reusing this element, with its text, for the preview.
+          key="edit"
           ref={editorRef}
           className="email-editable"
           contentEditable
           suppressContentEditableWarning
+          role="textbox"
+          aria-multiline="true"
           onInput={(e) => onChangeBodyHtml(e.currentTarget.innerHTML)}
-          aria-label="Email body editor"
+          aria-label="Email body"
         />
       )}
+      </div>
 
       {attachments.length > 0 && (
         <div className="email-attach-list">

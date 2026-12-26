@@ -1,5 +1,6 @@
 import type { JourneyStep } from './lead-store';
 import type { InterestTemp } from './site-visit-store';
+import { emitStoreChange } from './store-events';
 
 export type FollowUpBucket = 'overdue' | 'today' | 'upcoming' | 'completed';
 export type FollowUpType = 'Call' | 'WhatsApp' | 'Email' | 'Meeting';
@@ -179,6 +180,7 @@ export function readFollowUpItems(): FollowUpItem[] {
 export function writeFollowUpItems(list: FollowUpItem[]) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    emitStoreChange();
   } catch {
     /* ignore */
   }

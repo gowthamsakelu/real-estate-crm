@@ -1,3 +1,5 @@
+import { emitStoreChange } from './store-events';
+
 export type VisitStatus = 'Scheduled' | 'Confirmed' | 'Completed' | 'Cancelled' | 'No-show';
 export type InterestTemp = 'Hot' | 'Warm' | 'Cold';
 
@@ -263,6 +265,7 @@ export function readVisits(): SiteVisitItem[] {
 export function writeVisits(list: SiteVisitItem[]) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    emitStoreChange();
   } catch {
     /* ignore */
   }

@@ -1,13 +1,15 @@
 'use client';
 
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useShell } from '@/components/shared/AppShell';
 import { SplitPage } from '@/components/shared/SplitPage';
-import { DetailCard, DetailGrid, OverviewCard, Pill, StatRow } from '@/components/shared/PageUi';
+import { DetailCard, DetailGrid, EditButton, OverviewCard, Pill, PillGroup, RecordList } from '@/components/shared/PageUi';
 import { WizardModal, type WizardStep } from '@/components/shared/WizardModal';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
-import { Icon } from '@/lib/icons';
+import { Modal } from '@/components/shared/Modal';
+import { callPhone, openWhatsApp } from '@/lib/contact';
+import { isoDate, shortDate, shortDateTime, to12h, to24h } from '@/lib/format';
 import { initials, money, plural } from '@/lib/lead-store';
 import { saveDeal } from '@/lib/deal-store';
 import {
@@ -17,7 +19,6 @@ import {
   removeVisit,
   saveVisit,
   VISIT_STATUS_PILL,
-  type InterestTemp,
   type SiteVisitItem,
   type VisitStatus,
 } from '@/lib/site-visit-store';
@@ -34,8 +35,8 @@ const WIZARD_STEPS: WizardStep[] = [
       { key: 'projectOrUnit', type: 'text', label: 'Project or unit', placeholder: 'e.g. Bayview Residences · Flat 1402', max: 120 },
       { key: 'location', type: 'text', label: 'Location', placeholder: 'e.g. Bandra West, Mumbai', max: 120, half: true },
       { key: 'assignedAgent', type: 'text', label: 'Assigned agent', placeholder: 'e.g. Aarav Kulkarni', max: 80, half: true },
-      { key: 'visitDate', type: 'text', label: 'Visit date', placeholder: 'YYYY-MM-DD', max: 20, half: true },
-      { key: 'visitTime', type: 'text', label: 'Visit time', placeholder: 'e.g. 11:00 AM', max: 20, half: true },
+      { key: 'visitDate', type: 'date', label: 'Visit date', half: true },
+      { key: 'visitTime', type: 'time', label: 'Visit time', half: true },
       {
         key: 'status',
         type: 'chips',
@@ -68,7 +69,7 @@ const BLANK_FORM = {
   projectOrUnit: '',
   location: '',
   assignedAgent: 'Aarav Kulkarni',
-  visitDate: new Date().toISOString().slice(0, 10),
+  visitDate: isoDate(new Date()),
   visitTime: '11:00 AM',
   status: 'Scheduled' as VisitStatus,
   budget: '',
@@ -103,21 +104,39 @@ function toFormValues(v: SiteVisitItem) {
   };
 }
 
+const docRows = (docs: SiteVisitItem['docs']) =>
+  docs.map((d) => ({ id: d.label, icon: 'note', title: d.label, sub: d.meta, right: <Pill kind={d.status === 'Pending' ? 'warm' : 'active'} label={d.status} /> }));
+
 function SiteVisitsContent() {
   const router = useRouter();
   const { showToast } = useShell();
+  const searchParams = useSearchParams();
   const [visits, setVisits] = useState<SiteVisitItem[]>([]);
-  const [wizard, setWizard] = useState<{ open: boolean; mode: 'add' | 'edit'; record: SiteVisitItem | null }>({ open: false, mode: 'add', record: null });
+  const [loading, setLoading] = useState(true);
+  const [wizard, setWizard] = useState<{ open: boolean; mode: 'add' | 'edit'; record: SiteVisitItem | null; preset?: Partial<typeof BLANK_FORM> }>({ open: false, mode: 'add', record: null });
   const [rescheduleTarget, setRescheduleTarget] = useState<{ visit: SiteVisitItem; date: string; time: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SiteVisitItem | null>(null);
 
   const reload = useCallback(() => {
     setVisits(readVisits());
+    setLoading(false);
   }, []);
 
   useEffect(() => {
     reload();
   }, [reload]);
+
+  // "Schedule site visit" on a property or project opens this form with the place filled in.
+  const scheduleFor = searchParams.get('schedule');
+  const scheduleLocation = searchParams.get('location');
+  // "Schedule Visit" on the calendar opens it on the selected day.
+  const scheduleOn = searchParams.get('date');
+  useEffect(() => {
+    if (!scheduleFor && !scheduleOn) return;
+    const preset: Partial<typeof BLANK_FORM> = scheduleFor ? { projectOrUnit: scheduleFor, location: scheduleLocation || '' } : { visitDate: scheduleOn! };
+    setWizard({ open: true, mode: 'add', record: null, preset });
+    router.replace('/site-visits', { scroll: false });
+  }, [scheduleFor, scheduleLocation, scheduleOn, router]);
 
   const nowStamp = () =>
     `${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`;
@@ -159,6 +178,19 @@ function SiteVisitsContent() {
     showToast(mode === 'edit' ? 'Site visit updated.' : 'Site visit scheduled.');
   };
 
+  const saveReschedule = () => {
+    if (!rescheduleTarget) return;
+    const { visit, date, time } = rescheduleTarget;
+    patchVisit(
+      visit.id,
+      { visitDate: date, visitTime: time, status: 'Scheduled' },
+      { dateTime: nowStamp(), title: 'Visit Rescheduled', desc: `Rescheduled to ${shortDate(date)} at ${time}.`, by: visit.assignedAgent }
+    );
+    setRescheduleTarget(null);
+    reload();
+    showToast('Site visit rescheduled.');
+  };
+
   const convertToDeal = (v: SiteVisitItem) => {
     const projectPart = v.projectOrUnit.split('·')[0]?.trim() || v.projectOrUnit;
     const unitPart = v.projectOrUnit.split('·')[1]?.trim() || v.bhk;
@@ -193,28 +225,22 @@ function SiteVisitsContent() {
     router.push(`/deals?selected=${encodeURIComponent(created.id)}`);
   };
 
-  const openWhatsApp = (phone: string, text: string) => {
-    const digits = phone.replace(/\D+/g, '');
-    if (!digits) return;
-    window.open(`https://wa.me/${digits}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
-  };
-
   return (
     <>
       <SplitPage<SiteVisitItem>
         pageKey="site-visits"
-        listTitle="All Site Visits"
+        listTitle="Site Visits"
         pluralLabel="Site Visits"
+        singularLabel="Site Visit"
+        loading={loading}
         addLabel="Schedule Visit"
         searchPlaceholder="Search buyer, project, agent..."
-        subtitle={(items) => `${plural(items.length, 'visit')} · ${items.filter((i) => i.status === 'Confirmed' || i.status === 'Scheduled').length} upcoming`}
+        subtitle={(items) => `${plural(items.length, 'visit')}, ${items.filter((i) => i.status === 'Confirmed' || i.status === 'Scheduled').length} upcoming`}
         items={visits}
         onAdd={() => setWizard({ open: true, mode: 'add', record: null })}
-        onCallRow={(v) => {
-          if (v.buyerPhone) window.location.href = `tel:${v.buyerPhone.replace(/\s+/g, '')}`;
-        }}
+        onCallRow={(v) => callPhone(v.buyerPhone)}
         onWhatsAppRow={(v) =>
-          openWhatsApp(v.buyerPhone, `Hi ${v.buyerName}, confirming your site visit for ${v.projectOrUnit} on ${v.visitDate} at ${v.visitTime}.`)
+          openWhatsApp(v.buyerPhone, `Hi ${v.buyerName}, confirming your site visit for ${v.projectOrUnit} on ${shortDate(v.visitDate)} at ${v.visitTime}.`)
         }
         tabs={[
           { key: 'all', label: 'All', test: () => true },
@@ -223,7 +249,7 @@ function SiteVisitsContent() {
           { key: 'Completed', label: 'Completed', test: (i) => i.status === 'Completed' },
           { key: 'Cancelled', label: 'Cancelled', test: (i) => i.status === 'Cancelled' || i.status === 'No-show' },
         ]}
-        filterAllLabel="All Visits"
+        filterAllLabel="All visits"
         filterOptions={[
           { value: 'pickup', label: 'Pickup Needed' },
           { value: 'Hot', label: 'Interest: Hot' },
@@ -236,85 +262,55 @@ function SiteVisitsContent() {
           tile: initials(i.buyerName),
           name: i.buyerName,
           pill: (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <PillGroup>
               <Pill kind={VISIT_STATUS_PILL[i.status]} label={i.status} />
               {i.interestTag && <Pill kind={INTEREST_PILL[i.interestTag]} label={i.interestTag} />}
-            </span>
+            </PillGroup>
           ),
           sub: i.projectOrUnit,
-          meta: `${i.visitDate} · ${i.visitTime} • ${i.assignedAgent}${i.pickupNeeded ? ' • 🚕 Pickup' : ''}`,
+          meta: [shortDateTime(i.visitDate, i.visitTime), i.assignedAgent, i.pickupNeeded ? 'Pickup needed' : ''],
         })}
         renderDetail={(i) => ({
           head: {
             avatar: initials(i.buyerName),
             title: i.buyerName,
             pill: (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <PillGroup>
                 <Pill kind={VISIT_STATUS_PILL[i.status]} label={i.status} />
                 {i.interestTag && <Pill kind={INTEREST_PILL[i.interestTag]} label={i.interestTag} />}
-              </span>
+              </PillGroup>
             ),
-            subtitle: `${i.buyerPhone || 'No phone'} · ${i.projectOrUnit}`,
+            subtitle: i.projectOrUnit,
             chips: [
-              { icon: 'calendar', text: `${i.visitDate} · ${i.visitTime}` },
+              { icon: 'calendar', text: shortDateTime(i.visitDate, i.visitTime) },
               { icon: 'user', text: i.assignedAgent },
-              ...(i.pickupNeeded ? [{ icon: 'pin', text: 'Pickup Requested' }] : []),
+              ...(i.pickupNeeded ? [{ icon: 'car', text: 'Pickup needed' }] : []),
             ],
           },
           tabs: [
             { key: 'overview', label: 'Overview' },
             { key: 'shown', label: `Properties Shown (${i.propertiesShown.length})` },
             { key: 'feedback-followup', label: 'Feedback & Follow-up' },
-            { key: 'activity-files', label: 'Activity & Files' },
+            { key: 'activity-files', label: 'Files & Activity' },
           ],
           body: (tab) => {
             if (tab === 'shown') {
               const brochures = i.docs.filter((d) => d.label.toLowerCase().includes('brochure'));
               return (
                 <>
-                  <DetailCard icon="layers" title="Properties Shown">
-                    {i.propertiesShown.length ? (
-                      <div className="sp-group">
-                        {i.propertiesShown.map((p) => (
-                          <div key={p.id} className="sp-linkrow">
-                            <span className="sp-tile sp-tile-sm">
-                              <Icon name="building" size={18} />
-                            </span>
-                            <div className="sp-linkrow-text">
-                              <b>{p.name}</b>
-                              <small>{p.unit}</small>
-                            </div>
-                            <div className="sp-linkrow-right">
-                              <Pill kind={p.reaction === 'Liked' ? 'active' : p.reaction === 'Maybe' ? 'warm' : 'hot'} label={p.reaction} />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="sp-none">No properties shown recorded yet.</p>
-                    )}
+                  <DetailCard icon="building" title="Properties shown">
+                    <RecordList
+                      empty="No properties recorded for this visit yet."
+                      rows={i.propertiesShown.map((p) => ({
+                        id: p.id,
+                        title: p.name,
+                        sub: p.unit,
+                        right: <Pill kind={p.reaction === 'Liked' ? 'active' : p.reaction === 'Maybe' ? 'warm' : 'draft'} label={p.reaction} />,
+                      }))}
+                    />
                   </DetailCard>
-                  <DetailCard icon="note" title="Brochure Shared">
-                    {brochures.length ? (
-                      <div className="sp-group">
-                        {brochures.map((b, idx) => (
-                          <div key={idx} className="sp-linkrow">
-                            <span className="sp-tile sp-tile-sm">
-                              <Icon name="note" size={18} />
-                            </span>
-                            <div className="sp-linkrow-text">
-                              <b>{b.label}</b>
-                              <small>{b.meta}</small>
-                            </div>
-                            <div className="sp-linkrow-right">
-                              <Pill kind={b.status === 'Pending' ? 'warm' : 'active'} label={b.status} />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="sp-none">No brochure shared yet.</p>
-                    )}
+                  <DetailCard icon="note" title="Brochures">
+                    <RecordList empty="No brochure shared yet." rows={docRows(brochures)} />
                   </DetailCard>
                 </>
               );
@@ -324,25 +320,25 @@ function SiteVisitsContent() {
               return (
                 <>
                   <DetailCard
-                    icon="sparkles"
+                    icon="message"
                     title="Feedback"
                     right={i.interestTag ? <Pill kind={INTEREST_PILL[i.interestTag]} label={i.interestTag} /> : undefined}
                   >
                     <DetailGrid
                       pairs={[
-                        ['Interest', i.interestTag || 'Pending Feedback'],
+                        ['Interest', i.interestTag || 'No feedback yet'],
                         ['Rating', i.rating ? `${i.rating} / 5` : '—'],
                         ['What They Liked', i.likedPoints || '—'],
                         ['Objections', i.objections || 'None recorded'],
                       ]}
                     />
                   </DetailCard>
-                  <OverviewCard text={i.agentRemarks} title="Agent Remarks" />
+                  <OverviewCard text={i.agentRemarks} title="Agent remarks" />
                   <DetailCard icon="clock" title="Follow-up">
                     <DetailGrid
                       pairs={[
                         ['Next Action', i.nextAction],
-                        ['Follow-up Date', i.nextFollowUpDate],
+                        ['Follow-up Date', shortDate(i.nextFollowUpDate)],
                         ['Person Responsible', i.followUpOwner],
                       ]}
                     />
@@ -355,45 +351,14 @@ function SiteVisitsContent() {
               const visitFiles = i.docs.filter((d) => !d.label.toLowerCase().includes('brochure'));
               return (
                 <>
-                  <DetailCard icon="note" title="Visit Photo & Signed Visit Form">
-                    {visitFiles.length ? (
-                      <div className="sp-group">
-                        {visitFiles.map((d, idx) => (
-                          <div key={idx} className="sp-linkrow">
-                            <span className="sp-tile sp-tile-sm">
-                              <Icon name="note" size={18} />
-                            </span>
-                            <div className="sp-linkrow-text">
-                              <b>{d.label}</b>
-                              <small>{d.meta}</small>
-                            </div>
-                            <div className="sp-linkrow-right">
-                              <Pill kind={d.status === 'Pending' ? 'warm' : 'active'} label={d.status} />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="sp-none">No visit photos or signed forms uploaded yet.</p>
-                    )}
+                  <DetailCard icon="note" title="Files">
+                    <RecordList empty="No visit photos or signed forms yet." rows={docRows(visitFiles)} />
                   </DetailCard>
-                  <DetailCard icon="clock" title="Activity History">
-                    <div className="sp-group">
-                      {i.history.map((h) => (
-                        <div key={h.id} className="sp-linkrow" style={{ alignItems: 'flex-start' }}>
-                          <span className="sp-tile sp-tile-sm">
-                            <Icon name="clock" size={18} />
-                          </span>
-                          <div className="sp-linkrow-text" style={{ whiteSpace: 'normal' }}>
-                            <b>{h.title}</b>
-                            <small>
-                              {h.dateTime} · By {h.by}
-                            </small>
-                            <small style={{ color: '#334155', marginTop: 4, whiteSpace: 'normal' }}>{h.desc}</small>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                  <DetailCard icon="clock" title="Activity">
+                    <RecordList
+                      empty="No activity recorded yet."
+                      rows={i.history.map((h) => ({ id: h.id, title: h.title, sub: `${h.dateTime}, by ${h.by}`, note: h.desc }))}
+                    />
                   </DetailCard>
                 </>
               );
@@ -403,25 +368,23 @@ function SiteVisitsContent() {
               <>
                 <DetailCard
                   icon="pin"
-                  title="Visit Info"
-                  right={
-                    <button type="button" className="btn-edit-action" onClick={() => setWizard({ open: true, mode: 'edit', record: i })}>
-                      <Icon name="edit" size={14} /> Edit
-                    </button>
-                  }
+                  title="Visit"
+                  right={<EditButton what="site visit" onClick={() => setWizard({ open: true, mode: 'edit', record: i })} />}
                 >
                   <DetailGrid
                     pairs={[
                       ['Property / Unit', i.projectOrUnit],
+                      ['Buyer Phone', i.buyerPhone],
+                      ['Buyer Email', i.buyerEmail],
                       ['Assigned Agent', i.assignedAgent],
                       ['Channel Partner', i.channelPartner],
                       ['Lead Source', i.leadSource],
-                      ['Number of Visitors', `${i.visitorsCount} ${i.visitorsCount === 1 ? 'Visitor' : 'Visitors'}`],
+                      ['Number of Visitors', i.visitorsCount],
                       ['Location', i.location],
                     ]}
                   />
                 </DetailCard>
-                <DetailCard icon="building" title="Buyer Requirements">
+                <DetailCard icon="building" title="Requirements">
                   <DetailGrid
                     pairs={[
                       ['Budget', i.budget],
@@ -433,7 +396,7 @@ function SiteVisitsContent() {
                   />
                 </DetailCard>
                 {i.pickupNeeded && (
-                  <DetailCard icon="pin" title="Pickup & Drop" right={<Pill kind="active" label="Pickup Scheduled" />}>
+                  <DetailCard icon="car" title="Pickup">
                     <DetailGrid
                       pairs={[
                         ['Pickup Address', i.pickupAddress || '—'],
@@ -456,9 +419,7 @@ function SiteVisitsContent() {
                 icon: 'phone',
                 tone: 'call',
                 disabled: !i.buyerPhone,
-                onClick: () => {
-                  if (i.buyerPhone) window.location.href = `tel:${i.buyerPhone.replace(/\s+/g, '')}`;
-                },
+                onClick: () => callPhone(i.buyerPhone),
               },
               {
                 label: 'WhatsApp',
@@ -468,7 +429,6 @@ function SiteVisitsContent() {
                 onClick: () => openWhatsApp(i.buyerPhone, `Hi ${i.buyerName}, regarding your site visit for ${i.projectOrUnit}.`),
               },
               { label: 'Edit', icon: 'edit', tone: 'fwd', onClick: () => setWizard({ open: true, mode: 'edit', record: i }) },
-              { label: 'More', icon: 'more', tone: 'more', onClick: () => {} },
             ],
           },
         })}
@@ -476,7 +436,7 @@ function SiteVisitsContent() {
           [
             { key: 'Confirmed', label: 'Confirm Visit', icon: 'checkCircle' },
             { key: 'reschedule', label: 'Reschedule Visit', icon: 'calendar' },
-            { key: 'Completed', label: 'Mark Completed', icon: 'sparkles' },
+            { key: 'Completed', label: 'Mark Completed', icon: 'check' },
             { key: 'Cancelled', label: 'Cancel Visit', icon: 'close' },
             { key: 'No-show', label: 'Mark No-show', icon: 'alertCircle' },
             { key: 'edit', label: 'Edit Visit', icon: 'edit' },
@@ -499,78 +459,58 @@ function SiteVisitsContent() {
         requiredKey="buyerName"
         required={['buyerName', 'projectOrUnit']}
         steps={WIZARD_STEPS}
-        initialValues={wizard.record ? toFormValues(wizard.record) : BLANK_FORM}
+        initialValues={wizard.record ? toFormValues(wizard.record) : { ...BLANK_FORM, ...wizard.preset }}
         preview={(v) => ({
           title: v.buyerName.trim() || 'Unnamed buyer',
-          lines: [v.projectOrUnit, `${v.visitDate} · ${v.visitTime}`, v.status],
+          lines: [v.projectOrUnit, shortDateTime(v.visitDate, v.visitTime), v.status],
         })}
         onSave={handleSaveWizard}
         onClose={() => setWizard({ open: false, mode: 'add', record: null })}
       />
 
-      {rescheduleTarget && (
-        <div
-          className="modal-overlay item-dialog-overlay sheet-overlay open"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setRescheduleTarget(null);
-          }}
-        >
-          <div className="modal-card item-dialog" role="dialog" aria-modal="true" aria-label="Reschedule site visit">
-            <div className="modal-header">
-              <h3>Reschedule Site Visit</h3>
-              <button type="button" className="sheet-close-btn" aria-label="Close" onClick={() => setRescheduleTarget(null)}>
-                <Icon name="close" size={16} stroke={2.5} />
-              </button>
-            </div>
-            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <Modal
+        open={!!rescheduleTarget}
+        title="Reschedule site visit"
+        width={440}
+        onClose={() => setRescheduleTarget(null)}
+        footer={
+          <>
+            <button type="button" className="btn-secondary-desktop" onClick={() => setRescheduleTarget(null)}>
+              Cancel
+            </button>
+            <button type="button" className="btn-primary-desktop" disabled={!rescheduleTarget?.date || !rescheduleTarget?.time} onClick={saveReschedule}>
+              Save new time
+            </button>
+          </>
+        }
+      >
+        {rescheduleTarget && (
+          <>
+            <p className="modal-lead">
+              {rescheduleTarget.visit.buyerName}, {rescheduleTarget.visit.projectOrUnit}
+            </p>
+            <div className="wiz-row">
               <div className="fu-field">
-                <label htmlFor="rs-date">New Visit Date</label>
+                <label htmlFor="rs-date">New date</label>
                 <div className="bld-input">
-                  <input
-                    id="rs-date"
-                    type="date"
-                    value={rescheduleTarget.date}
-                    onChange={(e) => setRescheduleTarget({ ...rescheduleTarget, date: e.target.value })}
-                  />
+                  <input id="rs-date" type="date" value={rescheduleTarget.date} onChange={(e) => setRescheduleTarget({ ...rescheduleTarget, date: e.target.value })} />
                 </div>
               </div>
               <div className="fu-field">
-                <label htmlFor="rs-time">New Visit Time</label>
+                <label htmlFor="rs-time">New time</label>
                 <div className="bld-input">
                   <input
                     id="rs-time"
-                    type="text"
-                    value={rescheduleTarget.time}
-                    onChange={(e) => setRescheduleTarget({ ...rescheduleTarget, time: e.target.value })}
+                    type="time"
+                    value={to24h(rescheduleTarget.time)}
+                    onChange={(e) => setRescheduleTarget({ ...rescheduleTarget, time: to12h(e.target.value) })}
                   />
                 </div>
               </div>
             </div>
-            <div className="modal-footer">
-              <button type="button" className="btn-secondary-desktop" onClick={() => setRescheduleTarget(null)}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn-primary-desktop"
-                onClick={() => {
-                  const { visit, date, time } = rescheduleTarget;
-                  patchVisit(
-                    visit.id,
-                    { visitDate: date, visitTime: time, status: 'Scheduled' },
-                    { dateTime: nowStamp(), title: 'Visit Rescheduled', desc: `Rescheduled to ${date} at ${time}.`, by: visit.assignedAgent }
-                  );
-                  setRescheduleTarget(null);
-                  reload();
-                  showToast('Site visit rescheduled.');
-                }}
-              >
-                Save Schedule
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       <ConfirmDialog
         open={!!deleteTarget}

@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import { Icon } from '@/lib/icons';
 import { formatDisplayDate, type JourneyStep } from '@/lib/lead-store';
 
@@ -32,25 +33,39 @@ export function Pill({ kind, label }: { kind: string; label: string }) {
   );
 }
 
-export function StatRow({ cards }: { cards: { icon: string; label: string; value: string; tone?: 'blue' | 'green' | 'purple' | 'amber' }[] }) {
+/** Two or more pills beside a name. */
+export function PillGroup({ children }: { children: React.ReactNode }) {
+  return <span className="pill-group">{children}</span>;
+}
+
+/** The key figures of a record, in one strip. */
+export function StatRow({ cards }: { cards: { label: string; value: string }[] }) {
   return (
-    <div className="sp-stats">
+    <dl className="stat-strip">
       {cards.map((c) => (
-        <div key={c.label} className="sp-stat">
-          <span className={`sp-stat-ico tone-${c.tone || 'blue'}`}>
-            <Icon name={c.icon} size={18} />
-          </span>
-          <div className="sp-stat-text">
-            <span className="sp-stat-label">{c.label}</span>
-            <b className="sp-stat-value">{c.value}</b>
-          </div>
+        <div key={c.label}>
+          <dt>{c.label}</dt>
+          <dd>{c.value}</dd>
         </div>
       ))}
-    </div>
+    </dl>
   );
 }
 
-export function DetailCard({ icon, title, right, children }: { icon: string; title: string; right?: React.ReactNode; children: React.ReactNode }) {
+export function DetailCard({
+  icon,
+  title,
+  right,
+  heading: Heading = 'h3',
+  children,
+}: {
+  icon: string;
+  title: string;
+  right?: React.ReactNode;
+  /** h2 on pages where the card sits directly under the page title. */
+  heading?: 'h2' | 'h3';
+  children: React.ReactNode;
+}) {
   return (
     <section className="details-section-card">
       <div className="details-section-header">
@@ -58,12 +73,21 @@ export function DetailCard({ icon, title, right, children }: { icon: string; tit
           <div className="section-icon-circle blue-circle">
             <Icon name={icon} size={16} />
           </div>
-          <h3>{title}</h3>
+          <Heading>{title}</Heading>
         </div>
         {right}
       </div>
       {children}
     </section>
+  );
+}
+
+export function EditButton({ what, onClick }: { what: string; onClick: () => void }) {
+  return (
+    <button type="button" className="btn-edit-action" aria-label={`Edit ${what}`} onClick={onClick}>
+      <Icon name="edit" size={14} />
+      Edit
+    </button>
   );
 }
 
@@ -75,10 +99,108 @@ export function DetailGrid({ pairs }: { pairs: [string, string | number | null |
       {valid.map(([k, v]) => (
         <div key={k}>
           <dt>{k}</dt>
-          <dd>{v === '' || v == null ? '—' : String(v)}</dd>
+          <dd>{breakable(String(v))}</dd>
         </div>
       ))}
     </dl>
+  );
+}
+
+/** Lets a long email address wrap before the @ instead of in the middle of a word. */
+function breakable(text: string) {
+  const at = text.indexOf('@');
+  if (at < 1) return text;
+  return (
+    <>
+      {text.slice(0, at)}
+      <wbr />
+      {text.slice(at)}
+    </>
+  );
+}
+
+export interface RecordRow {
+  id: string;
+  /** An icon name, or up to two letters for a person. */
+  icon?: string;
+  letters?: string;
+  title: string;
+  sub?: React.ReactNode;
+  note?: string;
+  value?: string;
+  right?: React.ReactNode;
+  href?: string;
+}
+
+/** A list of related records inside a card. Rows with `href` are links. */
+export function RecordList({ rows, empty }: { rows: RecordRow[]; empty: string }) {
+  if (!rows.length) return <p className="sp-none">{empty}</p>;
+  return (
+    <ul className="record-list">
+      {rows.map((r) => {
+        const inner = (
+          <>
+            {(r.icon || r.letters) && (
+              <span className="sp-tile sp-tile-sm" aria-hidden="true">
+                {r.icon ? <Icon name={r.icon} size={18} /> : r.letters}
+              </span>
+            )}
+            <span className="sp-linkrow-text">
+              <b>{r.title}</b>
+              {r.sub && <small>{r.sub}</small>}
+              {r.note && <span className="record-note">{r.note}</span>}
+            </span>
+            {(r.value || r.right) && (
+              <span className="sp-linkrow-right">
+                {r.value && <b>{r.value}</b>}
+                {r.right}
+              </span>
+            )}
+          </>
+        );
+        return (
+          <li key={r.id}>
+            {r.href ? (
+              <Link href={r.href} className="sp-linkrow record-link">
+                {inner}
+                <Icon name="chevronRight" size={16} className="record-chevron" />
+              </Link>
+            ) : (
+              <div className="sp-linkrow">{inner}</div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function EmptyState({
+  icon = 'info',
+  title,
+  text,
+  compact = false,
+  action,
+}: {
+  icon?: string;
+  title: string;
+  text: string;
+  compact?: boolean;
+  action?: { label: string; onClick: () => void };
+}) {
+  return (
+    <div className={`state-box ${compact ? 'state-box-compact' : ''}`}>
+      <div className="state-box-ico">
+        <Icon name={icon} size={20} />
+      </div>
+      <h4>{title}</h4>
+      <p>{text}</p>
+      {action && (
+        <button type="button" className="btn-secondary-desktop" onClick={action.onClick}>
+          {action.label}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -103,34 +225,30 @@ export function OverviewCard({ text, title = 'Overview' }: { text?: string; titl
   );
 }
 
-export function HighlightsCard({ items = [], title = 'Highlights' }: { items?: string[]; title?: string }) {
-  const rows = items.filter(Boolean);
-  if (!rows.length) return null;
+export function CheckList({ items, columns = false }: { items: string[]; columns?: boolean }) {
   return (
-    <section className="details-section-card">
-      <div className="details-section-header">
-        <div className="section-header-left">
-          <div className="section-icon-circle blue-circle">
-            <Icon name="star" size={16} />
-          </div>
-          <h3>{title}</h3>
-        </div>
-      </div>
-      <ul className="ie-list cols">
-        {rows.map((t, i) => (
-          <li key={i}>
-            <span className="ie-ico check">
-              <Icon name="check" size={12} stroke={3} />
-            </span>
-            <span>{t}</span>
-          </li>
-        ))}
-      </ul>
-    </section>
+    <ul className={`ie-list ${columns ? 'cols' : ''}`}>
+      {items.map((t, i) => (
+        <li key={i}>
+          <span className="ie-ico check">
+            <Icon name="check" size={12} stroke={3} />
+          </span>
+          <span>{t}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
-const META_ICONS: Record<string, string> = { people: 'user', time: 'clock', date: 'calendar', place: 'pin', money: 'chart', bed: 'bed', car: 'car' };
+export function HighlightsCard({ items = [], title = 'Highlights', icon = 'star' }: { items?: string[]; title?: string; icon?: string }) {
+  const rows = items.filter(Boolean);
+  if (!rows.length) return null;
+  return (
+    <DetailCard icon={icon} title={title}>
+      <CheckList items={rows} columns />
+    </DetailCard>
+  );
+}
 
 export function DetailHeader({
   avatar,
@@ -138,41 +256,42 @@ export function DetailHeader({
   pill,
   subtitle,
   chips = [],
+  heading: Heading = 'h2',
   onClose,
 }: {
   avatar: React.ReactNode;
   title: string;
   pill?: React.ReactNode;
   subtitle?: string;
-  chips?: { icon?: string; text: string }[];
+  chips?: { icon: string; text: string }[];
+  heading?: 'h1' | 'h2';
   onClose?: () => void;
 }) {
-  const validChips = chips.filter((c) => c && c.text);
+  const validChips = chips.filter((c) => c.text);
   return (
     <div className="sheet-customer-header">
-      <div className="customer-avatar-badge">{avatar}</div>
+      <div className="customer-avatar-badge" aria-hidden="true">
+        {avatar}
+      </div>
       <div className="customer-header-info">
         <div className="customer-title-row">
-          <h2 className="customer-name-title">{title}</h2>
+          <Heading className="customer-name-title">{title}</Heading>
           {pill}
         </div>
         {subtitle && <p className="customer-trip-subtitle">{subtitle}</p>}
         {validChips.length > 0 && (
           <div className="customer-meta-chips">
-            {validChips.map((c, idx) => (
-              <React.Fragment key={idx}>
-                {idx > 0 && <span className="meta-dot">•</span>}
-                <span className="meta-chip">
-                  <Icon name={META_ICONS[c.icon || 'clock'] || c.icon || 'clock'} size={14} />
-                  {c.text}
-                </span>
-              </React.Fragment>
+            {validChips.map((c) => (
+              <span key={`${c.icon}-${c.text}`} className="meta-chip">
+                <Icon name={c.icon} size={14} />
+                {c.text}
+              </span>
             ))}
           </div>
         )}
       </div>
       {onClose && (
-        <button type="button" className="sheet-close-btn mobile-sheet-close-pill sp-back" title="Close" aria-label="Close" onClick={onClose}>
+        <button type="button" className="sheet-close-btn mobile-sheet-close-pill" aria-label="Close" onClick={onClose}>
           <Icon name="close" size={14} stroke={2.5} />
         </button>
       )}
@@ -184,15 +303,7 @@ const STEP_ICON: Record<string, string> = { call: 'phone', whatsapp: 'whatsapp',
 
 export function LeadJourney({ steps }: { steps: JourneyStep[] }) {
   if (!steps.length) {
-    return (
-      <div className="state-box state-box-compact">
-        <div className="state-box-ico">
-          <Icon name="clock" size={18} />
-        </div>
-        <h4>No follow-ups recorded</h4>
-        <p>Log a call, note, or scheduled follow-up to track activity.</p>
-      </div>
-    );
+    return <EmptyState compact icon="clock" title="No activity yet" text="Calls, notes and follow-ups you log will appear here." />;
   }
   return (
     <div className="journey-list">

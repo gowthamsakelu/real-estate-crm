@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { Icon } from '@/lib/icons';
+import React, { useCallback, useEffect, useId, useState } from 'react';
+import { CheckList } from './PageUi';
 
 export interface AddonStatusPayload {
   account: {
@@ -30,12 +30,15 @@ export interface AddonStatusPayload {
 }
 
 export function AddonGate({
-  featureTitle = 'AI Emailer & Email Sequences',
+  featureTitle = 'email sequences',
+  heading: Heading = 'h2',
   children,
 }: {
   featureTitle?: string;
+  heading?: 'h1' | 'h2';
   children: (ctx: { status: AddonStatusPayload; reload: () => Promise<void> }) => React.ReactNode;
 }) {
+  const fieldId = useId();
   const [loading, setLoading] = useState(true);
   const [unauth, setUnauth] = useState(false);
   const [status, setStatus] = useState<AddonStatusPayload | null>(null);
@@ -103,105 +106,96 @@ export function AddonGate({
 
   if (loading) {
     return (
-      <div className="details-section-card" style={{ padding: 24 }}>
-        <div className="skel" style={{ height: 18, width: '40%', marginBottom: 12 }} />
-        <div className="skel" style={{ height: 14, width: '70%', marginBottom: 8 }} />
+      <div className="addon-gate" aria-busy="true" aria-label="Checking your access">
+        <div className="skel" style={{ height: 18, width: '40%' }} />
+        <div className="skel" style={{ height: 14, width: '70%' }} />
         <div className="skel" style={{ height: 14, width: '55%' }} />
       </div>
     );
   }
 
   if (unauth) {
+    const signingIn = authMode === 'login';
     return (
-      <div className="details-section-card addon-gate-card">
-        <div className="addon-lock-hero">
-          <div className="addon-lock-badge">
-            <Icon name="lock" size={20} />
-          </div>
-          <div>
-            <h3>Sign in to access {featureTitle}</h3>
-            <p>Server-side session required to protect API keys, sender credentials, and monthly usage quotas.</p>
-          </div>
-        </div>
+      <div className="addon-gate">
+        <Heading>{signingIn ? `Sign in to use ${featureTitle}` : 'Create an account'}</Heading>
+        <p>Email sending has its own account, which holds your sender address and monthly limits.</p>
         <form onSubmit={handleAuth} className="addon-auth-form">
           <div className="form-group">
-            <label>Account Email</label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@yourdomain.com"
-            />
+            <label htmlFor={`${fieldId}-email`}>Email</label>
+            <input id={`${fieldId}-email`} type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@yourdomain.com" />
           </div>
           <div className="form-group">
-            <label>Password</label>
+            <label htmlFor={`${fieldId}-password`}>Password</label>
             <input
+              id={`${fieldId}-password`}
               type="password"
               required
               minLength={6}
+              autoComplete={signingIn ? 'current-password' : 'new-password'}
+              aria-describedby={signingIn ? undefined : `${fieldId}-hint`}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Min 6 characters"
             />
+            {!signingIn && (
+              <small id={`${fieldId}-hint`} className="field-hint">
+                At least 6 characters
+              </small>
+            )}
           </div>
-          {authError && <p className="addon-error-text">{authError}</p>}
-          <div className="addon-auth-actions">
-            <button type="submit" className="btn-primary-desktop" disabled={busy}>
-              {busy ? 'Please wait...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
-            </button>
-            <button
-              type="button"
-              className="btn-secondary-desktop"
-              onClick={() => setAuthMode((m) => (m === 'login' ? 'signup' : 'login'))}
-            >
-              {authMode === 'login' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}
-            </button>
-          </div>
+          {authError && (
+            <p className="addon-error-text" role="alert">
+              {authError}
+            </p>
+          )}
+          <button type="submit" className="btn-primary-desktop" disabled={busy}>
+            {busy ? 'Please wait...' : signingIn ? 'Sign in' : 'Create account'}
+          </button>
         </form>
+        <p className="addon-switch">
+          {signingIn ? 'No account yet?' : 'Already have an account?'}{' '}
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode(signingIn ? 'signup' : 'login');
+              setAuthError('');
+            }}
+          >
+            {signingIn ? 'Create one' : 'Sign in'}
+          </button>
+        </p>
       </div>
     );
   }
 
-  if (!status || !status.account.addonEnabled) {
+  if (!status) {
     return (
-      <div className="details-section-card addon-gate-card">
-        <div className="addon-lock-hero">
-          <div className="addon-lock-badge">
-            <Icon name="lock" size={20} />
-          </div>
-          <div>
-            <h3>{featureTitle} is a Premium Add-on</h3>
-            <p>
-              Unlock AI-drafted buyer emails grounded in your CRM inventory, multi-step Apollo-style follow-up sequences,
-              background scheduling, and engagement tracking.
-            </p>
-          </div>
-        </div>
-        <ul className="ie-list cols" style={{ marginTop: 14 }}>
-          <li>
-            <span className="ie-ico check"><Icon name="check" size={12} stroke={3} /></span>
-            <span>500 AI email drafts / month (tone, length, purpose)</span>
-          </li>
-          <li>
-            <span className="ie-ico check"><Icon name="check" size={12} stroke={3} /></span>
-            <span>3,000 sequence emails / month with daily caps</span>
-          </li>
-          <li>
-            <span className="ie-ico check"><Icon name="check" size={12} stroke={3} /></span>
-            <span>Auto-stop on reply, site visit booked, or unsubscribe</span>
-          </li>
-          <li>
-            <span className="ie-ico check"><Icon name="check" size={12} stroke={3} /></span>
-            <span>Open, click, reply, bounce & failure tracking</span>
-          </li>
-        </ul>
-        <div className="addon-auth-actions" style={{ marginTop: 18 }}>
-          <button type="button" className="btn-primary-desktop" onClick={handleActivateAddon} disabled={busy}>
-            <Icon name="sparkles" size={15} />
-            {busy ? 'Activating...' : 'Upgrade & Unlock Add-on'}
-          </button>
-        </div>
+      <div className="addon-gate">
+        <Heading>{featureTitle} could not be loaded</Heading>
+        <p>The server did not answer. Your other CRM records are not affected.</p>
+        <button type="button" className="btn-secondary-desktop" onClick={reload}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+
+  if (!status.account.addonEnabled) {
+    return (
+      <div className="addon-gate">
+        <Heading>Turn on {featureTitle}</Heading>
+        <p>This add-on is off for {status.account.email}. It includes:</p>
+        <CheckList
+          items={[
+            'AI email drafts written from the lead and matching properties',
+            'Email sequences with a daily limit you set',
+            'Sequences that stop on a reply, a booked site visit or an unsubscribe',
+            'A log of opened, clicked, replied, bounced and failed emails',
+          ]}
+        />
+        <button type="button" className="btn-primary-desktop" onClick={handleActivateAddon} disabled={busy}>
+          {busy ? 'Turning on...' : 'Turn on add-on'}
+        </button>
       </div>
     );
   }

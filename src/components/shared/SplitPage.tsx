@@ -1,11 +1,15 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Icon } from '@/lib/icons';
 import { useShell } from './AppShell';
 import { DropdownFilter, type DropdownOption } from './DropdownFilter';
-import { DetailHeader } from './PageUi';
+import { DetailHeader, EmptyState } from './PageUi';
+import { RowMenu, type RowMenuOption, type RowMenuTarget } from './RowMenu';
+import { useDialog } from './useDialog';
+
+export type { RowMenuOption } from './RowMenu';
 
 export interface SplitTab<T> {
   key: string;
@@ -13,11 +17,12 @@ export interface SplitTab<T> {
   test: (item: T) => boolean;
 }
 
-export interface RowMenuOption {
-  key: string;
+export interface QuickAction {
   label: string;
   icon: string;
-  danger?: boolean;
+  tone?: 'call' | 'msg' | 'fwd';
+  disabled?: boolean;
+  onClick: () => void;
 }
 
 export interface SplitDetailConfig {
@@ -26,20 +31,38 @@ export interface SplitDetailConfig {
     title: string;
     pill?: React.ReactNode;
     subtitle?: string;
-    chips?: { icon?: string; text: string }[];
+    chips?: { icon: string; text: string }[];
   };
   tabs: { key: string; label: string }[];
   body: (activeTab: string) => React.ReactNode;
   foot?: {
-    primary?: { label: string; icon?: string; onClick: () => void };
-    quick?: { label: string; icon: string; tone?: 'call' | 'msg' | 'fwd' | 'more'; disabled?: boolean; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void }[];
+    primary?: { label: string; icon?: string; disabled?: boolean; onClick: () => void };
+    /** Up to three actions. "More" is added after them when the page has a row menu. */
+    quick?: QuickAction[];
   };
+}
+
+/** On phones the record opens as a sheet over the list and behaves like a dialog. */
+export function DetailSheet({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: React.ReactNode }) {
+  const ref = useDialog(open, onClose);
+  return (
+    <>
+      <div className="sheet-backdrop sp-sheet-backdrop" onClick={onClose} />
+      <div ref={ref} className={`sp-detail sp-detail-screen ${open ? 'is-open' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="sheet-drag-handle-bar">
+          <div className="sheet-handle" />
+        </div>
+        {children}
+      </div>
+    </>
+  );
 }
 
 export function SplitPage<T extends { id: string }>({
   pageKey,
   listTitle,
   pluralLabel,
+  singularLabel,
   addLabel,
   searchPlaceholder,
   subtitle,
@@ -62,6 +85,7 @@ export function SplitPage<T extends { id: string }>({
   pageKey: string;
   listTitle?: string;
   pluralLabel: string;
+  singularLabel: string;
   addLabel?: string;
   searchPlaceholder: string;
   subtitle: (items: T[]) => string;
@@ -72,7 +96,7 @@ export function SplitPage<T extends { id: string }>({
   filterAllLabel?: string;
   filterTest?: (item: T, val: string) => boolean;
   searchText: (item: T) => string;
-  renderRow: (item: T) => { tile: string; name: string; pill?: React.ReactNode; sub?: string; meta?: string };
+  renderRow: (item: T) => { tile: string; name: string; pill?: React.ReactNode; sub?: string; meta?: string[] };
   renderDetail: (item: T) => SplitDetailConfig;
   onAdd?: () => void;
   onCallRow?: (item: T) => void;
@@ -81,121 +105,161 @@ export function SplitPage<T extends { id: string }>({
   rowMenu?: (item: T) => RowMenuOption[];
   onRowMenu?: (actionKey: string, item: T) => void;
 }) {
-  const { layout, globalSearch, setAddButton } = useShell();
+  const { layout, setAddButton, setHeaderLine } = useShell();
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
+  const urlSelected = searchParams.get('selected');
+  const urlTab = searchParams.get('tab');
 
   const [q, setQ] = useState('');
-  const [activeTab, setActiveTab] = useState(tabs[0]?.key || 'all');
+  const [activeTab, setActiveTab] = useState(tabs.some((t) => t.key === urlTab) ? urlTab! : tabs[0].key);
   const [filterVal, setFilterVal] = useState('');
-  const [selectedId, setSelectedId] = useState<string | null>(searchParams.get('selected'));
+  const [selectedId, setSelectedId] = useState<string | null>(urlSelected);
   const [detailTab, setDetailTab] = useState('overview');
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [menuState, setMenuState] = useState<{ item: T; top: number; left: number } | null>(null);
+  const [menu, setMenu] = useState<RowMenuTarget<T> | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
   const listRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLElement>(null);
   const phone = layout === 'mobile';
 
+  // The page passes a new function on every render. Keep the latest one without setting the button again each time.
+  const onAddRef = useRef(onAdd);
+  onAddRef.current = onAdd;
   useEffect(() => {
-    setAddButton(addLabel || null, onAdd || null);
+    setAddButton(addLabel || null, () => onAddRef.current?.());
     return () => setAddButton(null, null);
-  }, [addLabel, onAdd, setAddButton]);
+  }, [addLabel, setAddButton]);
+
+  const headerLine = loading ? '' : subtitle(items);
+  useEffect(() => {
+    setHeaderLine(headerLine);
+    return () => setHeaderLine('');
+  }, [headerLine, setHeaderLine]);
 
   useEffect(() => {
     document.body.classList.toggle('sp-detail-open', phone && mobileOpen);
     return () => document.body.classList.remove('sp-detail-open');
   }, [phone, mobileOpen]);
 
+  // Links from other pages: ?tab= opens a tab, ?selected= opens a record even when the current tab or filter hides it.
   useEffect(() => {
-    const fromUrl = searchParams.get('selected');
-    if (fromUrl) setSelectedId(fromUrl);
-  }, [searchParams]);
+    if (urlTab && tabs.some((t) => t.key === urlTab)) setActiveTab(urlTab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlTab]);
 
+  const handledSelection = useRef<string | null>(null);
   useEffect(() => {
-    if (!menuState) return;
-    const close = () => setMenuState(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-    window.addEventListener('click', close);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('click', close);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [menuState]);
+    if (!urlSelected) {
+      handledSelection.current = null;
+      return;
+    }
+    if (handledSelection.current === urlSelected) return;
+    const item = items.find((i) => i.id === urlSelected);
+    if (!item) return;
+    handledSelection.current = urlSelected;
+    setSelectedId(urlSelected);
+    setDetailTab('overview');
+    setQ('');
+    setFilterVal('');
+    setActiveTab((cur) => (tabs.find((t) => t.key === cur)?.test(item) ? cur : (tabs.find((t) => t.test(item)) || tabs[0]).key));
+    if (phone) setMobileOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlSelected, items, phone]);
+
+  const setUrlSelected = useCallback(
+    (id: string | null) => {
+      const params = new URLSearchParams(searchParams.toString());
+      if (id) params.set('selected', id);
+      else params.delete('selected');
+      params.delete('tab');
+      const query = params.toString();
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+    },
+    [pathname, router, searchParams]
+  );
 
   const searched = useMemo(() => {
-    const needle = (q || globalSearch).trim().toLowerCase();
+    const needle = q.trim().toLowerCase();
     let rows = needle ? items.filter((i) => searchText(i).toLowerCase().includes(needle)) : items;
     if (filterTest && filterVal) rows = rows.filter((i) => filterTest(i, filterVal));
     return rows;
-  }, [items, q, globalSearch, filterVal, filterTest, searchText]);
+  }, [items, q, filterVal, filterTest, searchText]);
 
-  const currentTabDef = tabs.find((t) => t.key === activeTab) || tabs[0];
-  const visible = useMemo(() => searched.filter(currentTabDef.test), [searched, currentTabDef]);
+  const currentTab = tabs.find((t) => t.key === activeTab) || tabs[0];
+  const visible = searched.filter(currentTab.test);
+  const pendingUrlSelection = !!urlSelected && handledSelection.current !== urlSelected && items.some((i) => i.id === urlSelected);
+  const selectedVisible = visible.some((i) => i.id === selectedId);
 
+  // On desktop the pane always shows a record from the visible list.
+  const firstVisibleId = visible[0]?.id;
   useEffect(() => {
-    if (!phone && visible.length && (!selectedId || !visible.some((i) => i.id === selectedId))) {
-      setSelectedId(visible[0].id);
-    }
-  }, [phone, visible, selectedId]);
+    if (!phone && !pendingUrlSelection && firstVisibleId && !selectedVisible) setSelectedId(firstVisibleId);
+  }, [phone, pendingUrlSelection, firstVisibleId, selectedVisible]);
 
-  const selectedItem = useMemo(() => items.find((i) => i.id === selectedId) || (!phone ? visible[0] || null : null), [items, selectedId, phone, visible]);
+  const selectedItem = phone
+    ? items.find((i) => i.id === selectedId) || null
+    : visible.find((i) => i.id === selectedId) || visible[0] || null;
 
   const selectItem = (id: string) => {
+    handledSelection.current = id;
     setSelectedId(id);
     setDetailTab('overview');
     if (phone) setMobileOpen(true);
-    const params = new URLSearchParams(searchParams.toString());
-    params.set('selected', id);
-    router.replace(`?${params.toString()}`, { scroll: false });
+    setUrlSelected(id);
   };
 
-  const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.target !== listRef.current || !visible.length) return;
-    const idx = visible.findIndex((i) => i.id === selectedId);
-    let next: T | null = null;
-    if (e.key === 'Home') next = visible[0];
-    else if (e.key === 'End') next = visible[visible.length - 1];
-    else if (e.key === 'ArrowDown') next = visible[Math.min(idx + 1, visible.length - 1)];
-    else if (e.key === 'ArrowUp') next = visible[Math.max(idx - 1, 0)];
-    if (next) {
-      e.preventDefault();
-      selectItem(next.id);
-    }
+  const closeSheet = () => {
+    setMobileOpen(false);
+    setUrlSelected(null);
   };
 
-  const detailCfg = selectedItem ? renderDetail(selectedItem) : null;
-  const activeDTab = detailCfg?.tabs.some((t) => t.key === detailTab) ? detailTab : detailCfg?.tabs[0]?.key || 'overview';
+  // A deleted record cannot stay open in the phone sheet.
+  useEffect(() => {
+    if (phone && mobileOpen && !selectedItem) setMobileOpen(false);
+  }, [phone, mobileOpen, selectedItem]);
+
+  /** Arrow keys, Home and End move between rows. On desktop the pane follows. */
+  const onListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!(e.target as HTMLElement).classList.contains('row-open')) return;
+    const buttons = Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>('.row-open') || []);
+    const index = buttons.indexOf(e.target as HTMLButtonElement);
+    const move: Record<string, number> = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: buttons.length - 1 };
+    if (!(e.key in move)) return;
+    e.preventDefault();
+    const next = Math.min(Math.max(move[e.key], 0), buttons.length - 1);
+    buttons[next]?.focus();
+    if (!phone && visible[next]) selectItem(visible[next].id);
+  };
+
+  const detail = selectedItem ? renderDetail(selectedItem) : null;
+  const activeDetailTab = detail?.tabs.some((t) => t.key === detailTab) ? detailTab : detail?.tabs[0]?.key || 'overview';
 
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
     const scrollers = Array.from(root.querySelectorAll<HTMLElement>('.tabs-scroller'));
     const syncFades = (el: HTMLElement) => {
-      const canLeft = el.scrollLeft > 4;
-      const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
-      el.classList.toggle('fade-left', canLeft);
-      el.classList.toggle('fade-right', canRight);
+      el.classList.toggle('fade-left', el.scrollLeft > 4);
+      el.classList.toggle('fade-right', el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
     };
-    const handlers = scrollers.map((el) => {
-      syncFades(el);
-      const onScroll = () => syncFades(el);
-      el.addEventListener('scroll', onScroll, { passive: true });
-      return { el, onScroll };
-    });
+    const onScroll = (e: Event) => syncFades(e.currentTarget as HTMLElement);
     const onResize = () => scrollers.forEach(syncFades);
+    scrollers.forEach((el) => {
+      syncFades(el);
+      el.addEventListener('scroll', onScroll, { passive: true });
+    });
     window.addEventListener('resize', onResize);
     return () => {
-      handlers.forEach(({ el, onScroll }) => el.removeEventListener('scroll', onScroll));
+      scrollers.forEach((el) => el.removeEventListener('scroll', onScroll));
       window.removeEventListener('resize', onResize);
     };
-  }, [phone, tabs.length, detailCfg?.tabs.length, selectedItem?.id]);
+  }, [phone, tabs.length, items.length]);
 
-  const ddOptions: DropdownOption[] = filterOptions ? [{ value: '', label: filterAllLabel }, ...filterOptions] : [];
+  const filters: DropdownOption[] = filterOptions ? [{ value: '', label: filterAllLabel }, ...filterOptions] : [];
+  const openMenu = (item: T, anchor: HTMLElement) => setMenu((cur) => (cur?.anchor === anchor ? null : { item, anchor }));
 
   const renderRows = () => {
     if (loading) {
@@ -209,48 +273,49 @@ export function SplitPage<T extends { id: string }>({
                 <div className="skel" style={{ width: '82%' }} />
                 <div className="skel" style={{ width: '44%' }} />
               </div>
-              <div className="skel-btns">
-                <div className="skel" />
-                <div className="skel" />
-              </div>
             </div>
           ))}
         </div>
       );
     }
-    if (!visible.length) {
+    if (!items.length) {
       return (
-        <div className="state-box">
-          <div className="state-box-ico">
-            <Icon name="search" size={20} />
-          </div>
-          <h4>No {pluralLabel.toLowerCase()} match</h4>
-          <p>Try clearing the search or switching tabs.</p>
-        </div>
+        <EmptyState
+          icon="plus"
+          title={`No ${pluralLabel.toLowerCase()} yet`}
+          text={`Records you add will be listed here.`}
+          action={addLabel && onAdd ? { label: addLabel, onClick: onAdd } : undefined}
+        />
+      );
+    }
+    if (!visible.length) {
+      const filtered = !!(q || filterVal);
+      return (
+        <EmptyState
+          icon="search"
+          title={`No ${pluralLabel.toLowerCase()} here`}
+          text={filtered ? 'Nothing matches this search and filter.' : `There is nothing in "${currentTab.label}" right now.`}
+          action={
+            filtered || activeTab !== tabs[0].key
+              ? {
+                  label: filtered ? 'Clear search and filter' : `Show ${tabs[0].label.toLowerCase()}`,
+                  onClick: () => {
+                    setQ('');
+                    setFilterVal('');
+                    if (!filtered) setActiveTab(tabs[0].key);
+                  },
+                }
+              : undefined
+          }
+        />
       );
     }
     return visible.map((item) => {
       const r = renderRow(item);
-      const active = selectedItem?.id === item.id && !phone;
-      const menuOpts = rowMenu?.(item) || [];
+      const active = !phone && selectedItem?.id === item.id;
+      const hasMenu = !!rowMenu?.(item).length;
       return (
-        <div
-          key={item.id}
-          role="option"
-          aria-selected={active}
-          tabIndex={0}
-          className={`booking-card list-row-card ${onQuickNote ? 'is-inquiry' : ''} sp-row ${active ? 'active' : ''}`}
-          onClick={(e) => {
-            if ((e.target as HTMLElement).closest('.btn-action-more, .btn-action-call, .btn-action-whatsapp, .quick-note')) return;
-            selectItem(item.id);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              selectItem(item.id);
-            }
-          }}
-        >
+        <article key={item.id} className={`booking-card list-row-card ${onQuickNote ? 'is-inquiry' : ''} sp-row ${active ? 'active' : ''}`}>
           <div className="row-lead-col">
             <div className="row-avatar" aria-hidden="true">
               {r.tile}
@@ -258,55 +323,43 @@ export function SplitPage<T extends { id: string }>({
           </div>
           <div className="card-info-col">
             <div className="row-name-line">
-              <h3 className="card-title">{r.name}</h3>
+              <h3 className="card-title">
+                {/* The button covers the whole row (::after), so the row is one large target with a real name. */}
+                <button type="button" className="row-open" aria-current={active || undefined} onClick={() => selectItem(item.id)}>
+                  {r.name}
+                </button>
+              </h3>
               {r.pill}
             </div>
             {r.sub && <p className="row-trip">{r.sub}</p>}
             {r.meta && (
               <div className="card-meta-row">
-                <span>{r.meta}</span>
+                {r.meta.filter(Boolean).map((text) => (
+                  <span key={text}>{text}</span>
+                ))}
               </div>
             )}
           </div>
-          {(menuOpts.length > 0 || onCallRow || onWhatsAppRow || onQuickNote) && (
+          {(hasMenu || onCallRow || onWhatsAppRow || onQuickNote) && (
             <div className="card-right-col">
               <div className="card-action-btns-row">
                 {onCallRow && (
-                  <button
-                    type="button"
-                    className="card-circle-action-btn btn-action-call"
-                    aria-label={`Call ${r.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCallRow(item);
-                    }}
-                  >
+                  <button type="button" className="card-circle-action-btn btn-action-call" aria-label={`Call ${r.name}`} onClick={() => onCallRow(item)}>
                     <Icon name="phone" size={15} />
                   </button>
                 )}
                 {onWhatsAppRow && (
-                  <button
-                    type="button"
-                    className="card-circle-action-btn btn-action-whatsapp"
-                    aria-label={`WhatsApp ${r.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onWhatsAppRow(item);
-                    }}
-                  >
+                  <button type="button" className="card-circle-action-btn btn-action-whatsapp" aria-label={`WhatsApp ${r.name}`} onClick={() => onWhatsAppRow(item)}>
                     <Icon name="whatsapp" size={15} />
                   </button>
                 )}
-                {menuOpts.length > 0 && (
+                {hasMenu && (
                   <button
                     type="button"
                     className="card-circle-action-btn btn-action-more"
                     aria-label={`More actions for ${r.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      setMenuState({ item, top: rect.bottom + 6, left: Math.max(12, rect.right - 190) });
-                    }}
+                    aria-haspopup="menu"
+                    onClick={(e) => openMenu(item, e.currentTarget)}
                   >
                     <Icon name="more" size={15} />
                   </button>
@@ -316,7 +369,6 @@ export function SplitPage<T extends { id: string }>({
                 <form
                   className="quick-note"
                   autoComplete="off"
-                  onClick={(e) => e.stopPropagation()}
                   onSubmit={(e) => {
                     e.preventDefault();
                     const text = (noteDrafts[item.id] || '').trim();
@@ -328,98 +380,97 @@ export function SplitPage<T extends { id: string }>({
                   <input
                     type="text"
                     maxLength={500}
-                    placeholder="Type a quick note…"
+                    placeholder="Add note"
                     aria-label={`Quick note for ${r.name}`}
                     value={noteDrafts[item.id] || ''}
                     onChange={(e) => setNoteDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))}
                   />
-                  <button type="submit" className="quick-note-send" aria-label="Send note" disabled={!(noteDrafts[item.id] || '').trim()}>
+                  <button type="submit" className="quick-note-send" aria-label={`Save note for ${r.name}`} disabled={!(noteDrafts[item.id] || '').trim()}>
                     <Icon name="send" size={15} />
                   </button>
                 </form>
               )}
             </div>
           )}
-        </div>
+        </article>
       );
     });
   };
 
   const renderDetailContent = () => {
-    if (!detailCfg || !selectedItem) {
+    if (!detail || !selectedItem) {
+      if (loading) return null;
       return (
-        <div className="state-box" style={{ margin: 'auto' }}>
-          <div className="state-box-ico">
-            <Icon name="info" size={20} />
-          </div>
-          <h4>Select a {pluralLabel.toLowerCase().slice(0, -1)}</h4>
-          <p>Choose a record from the list to inspect its details and follow-ups.</p>
-        </div>
+        <EmptyState
+          title={`No ${singularLabel.toLowerCase()} selected`}
+          text={items.length ? 'Change the tab, search or filter to see records.' : `Add a ${singularLabel.toLowerCase()} to see its details here.`}
+        />
       );
     }
-    const quick = (detailCfg.foot?.quick || []).slice(0, 4);
+    const quick = detail.foot?.quick || [];
+    const hasMenu = !!rowMenu?.(selectedItem).length;
     return (
       <>
         <div className={phone ? 'sp-detail-head' : 'desktop-drawer-header-box sp-detail-head'}>
-          <DetailHeader
-            avatar={detailCfg.head.avatar}
-            title={detailCfg.head.title}
-            pill={detailCfg.head.pill}
-            subtitle={detailCfg.head.subtitle}
-            chips={detailCfg.head.chips}
-            onClose={phone ? () => setMobileOpen(false) : undefined}
-          />
+          <DetailHeader {...detail.head} onClose={phone ? closeSheet : undefined} />
         </div>
-        <div className={`sheet-tabs-nav ${phone ? '' : 'desktop-tabs-nav'} sp-detail-tabs scroll-row`} role="tablist">
-          {detailCfg.tabs.map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              role="tab"
-              aria-selected={activeDTab === t.key}
-              className={`sheet-tab-btn ${activeDTab === t.key ? 'active' : ''}`}
-              onClick={() => setDetailTab(t.key)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        {detail.tabs.length > 1 && (
+          <div className={`sheet-tabs-nav ${phone ? '' : 'desktop-tabs-nav'} sp-detail-tabs scroll-row`} role="tablist" aria-label={`${singularLabel} sections`}>
+            {detail.tabs.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={activeDetailTab === t.key}
+                className={`sheet-tab-btn ${activeDetailTab === t.key ? 'active' : ''}`}
+                onClick={(e) => {
+                  setDetailTab(t.key);
+                  e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                }}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className={`sheet-body-scroll ${phone ? '' : 'desktop-body-scroll'} sp-detail-body`}>
-          <div key={`${selectedItem.id}-${activeDTab}`} className="sp-content list-fade">
-            {detailCfg.body(activeDTab)}
+          <div key={`${selectedItem.id}-${activeDetailTab}`} className="sp-content list-fade">
+            {detail.body(activeDetailTab)}
           </div>
         </div>
-        {detailCfg.foot && (
-          <div className={`sheet-sticky-footer ${phone ? 'sp-detail-foot' : 'desktop-drawer-footer'}`}>
-            {detailCfg.foot.primary && (
-              <button type="button" className="btn-confirm-booking" onClick={detailCfg.foot.primary.onClick}>
-                {detailCfg.foot.primary.icon && <Icon name={detailCfg.foot.primary.icon} size={16} stroke={2.4} />}
-                {detailCfg.foot.primary.label}
+        {detail.foot && (
+          <div className={`sheet-sticky-footer sp-detail-foot ${phone ? '' : 'desktop-drawer-footer'}`}>
+            {detail.foot.primary && (
+              <button type="button" className="btn-confirm-booking" disabled={detail.foot.primary.disabled} onClick={detail.foot.primary.onClick}>
+                {detail.foot.primary.icon && <Icon name={detail.foot.primary.icon} size={16} stroke={2.4} />}
+                {detail.foot.primary.label}
               </button>
             )}
-            {quick.length > 0 && (
-              <div className="sheet-quick-actions-grid" style={phone ? { ['--sp-cols' as string]: quick.length } : undefined}>
-                {quick.map((qItem, idx) => (
+            {(quick.length > 0 || hasMenu) && (
+              <div className="sheet-quick-actions-grid sp-quick" style={{ ['--sp-cols' as string]: quick.length + (hasMenu ? 1 : 0) }}>
+                {quick.map((action) => (
                   <button
-                    key={qItem.label}
+                    key={action.label}
                     type="button"
-                    className={`quick-action-col-btn btn-act-${qItem.tone || (['call', 'msg', 'fwd', 'more'] as const)[idx % 4]}`}
-                    disabled={qItem.disabled}
-                    title={qItem.label}
-                    onClick={(e) => {
-                      if (qItem.tone === 'more' && rowMenu) {
-                        e.stopPropagation();
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        setMenuState({ item: selectedItem, top: Math.max(12, rect.top - 220), left: Math.max(12, rect.right - 190) });
-                        return;
-                      }
-                      qItem.onClick(e);
-                    }}
+                    className={`quick-action-col-btn btn-act-${action.tone || 'fwd'}`}
+                    disabled={action.disabled}
+                    onClick={action.onClick}
                   >
-                    <Icon name={qItem.icon} size={20} stroke={2.2} />
-                    <span>{qItem.label}</span>
+                    <Icon name={action.icon} size={18} stroke={2.2} />
+                    <span>{action.label}</span>
                   </button>
                 ))}
+                {hasMenu && (
+                  <button
+                    type="button"
+                    className="quick-action-col-btn btn-act-more"
+                    aria-haspopup="menu"
+                    onClick={(e) => openMenu(selectedItem, e.currentTarget)}
+                  >
+                    <Icon name="more" size={18} stroke={2.2} />
+                    <span>More</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -428,148 +479,97 @@ export function SplitPage<T extends { id: string }>({
     );
   };
 
+  const searchInput = (
+    <>
+      <Icon name="search" size={phone ? 16 : 15} />
+      <input type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder={searchPlaceholder} aria-label={`Search ${pluralLabel.toLowerCase()}`} />
+      {q && (
+        <button type="button" className="search-clear" aria-label="Clear search" onClick={() => setQ('')}>
+          <Icon name="close" size={13} stroke={2.5} />
+        </button>
+      )}
+    </>
+  );
+
+  const filterControl = filters.length > 0 && (
+    <span id={`${pageKey}-filter-slot`}>
+      <DropdownFilter options={filters} value={filterVal} onChange={setFilterVal} compact={!phone} ariaLabel={`Filter ${pluralLabel.toLowerCase()}`} />
+    </span>
+  );
+
+  const tabButtons = tabs.map((t) => {
+    const on = t.key === activeTab;
+    const count = searched.filter(t.test).length;
+    return (
+      <button
+        key={t.key}
+        type="button"
+        role="tab"
+        aria-selected={on}
+        className={`${phone ? 'tab-pill' : 'compact-tab-btn'} ${on ? 'active' : ''}`}
+        onClick={(e) => {
+          setActiveTab(t.key);
+          e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }}
+      >
+        {t.label} {phone ? <span className="pill-badge">{count}</span> : <span className="tab-count">{count}</span>}
+      </button>
+    );
+  });
+
   return (
     <>
       {phone ? (
-        <section ref={rootRef} className="sp sp-phone" data-sp={pageKey}>
-          <div className="mobile-app-header">
-            <div className="app-brand-left">
-              <div className="brand-icon-box">
-                <Icon name="building" size={24} stroke={2.2} />
-              </div>
-              <div className="brand-text-col">
-                <h2>Estate Admin</h2>
-                <p className="sp-header-line">{subtitle(items)}</p>
-              </div>
-            </div>
-            <div className="app-header-right">
-              <button type="button" className="ks-avatar-badge" title="Aarav Kulkarni" aria-label="Account">
-                AK
-              </button>
-            </div>
-          </div>
-
+        <section ref={rootRef} className="sp sp-phone" data-sp={pageKey} aria-label={pluralLabel}>
           <div className="mobile-search-row">
-            <div className="search-input-wrapper">
-              <Icon name="search" size={16} />
-              <input type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder={searchPlaceholder} aria-label={searchPlaceholder} />
-            </div>
-            {ddOptions.length > 0 && (
-              <span className="sp-filter-slot">
-                <DropdownFilter options={ddOptions} value={filterVal} onChange={setFilterVal} ariaLabel="Filter" />
-              </span>
-            )}
+            <div className="search-input-wrapper">{searchInput}</div>
+            {filterControl}
           </div>
-
           <div className="sp-tabs">
-            <div className="category-filter-tabs tabs-scroller scroll-row" role="tablist">
-              {tabs.map((t) => {
-                const on = t.key === activeTab;
-                const count = searched.filter(t.test).length;
-                return (
-                  <button
-                    key={t.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={on}
-                    className={`tab-pill ${on ? 'active' : ''}`}
-                    onClick={() => setActiveTab(t.key)}
-                  >
-                    {t.label} <span className="pill-badge">{count}</span>
-                  </button>
-                );
-              })}
+            <div className="category-filter-tabs tabs-scroller scroll-row" role="tablist" aria-label={`${pluralLabel} by status`}>
+              {tabButtons}
             </div>
           </div>
-
-          <div ref={listRef} className="bookings-cards-list row-list sp-list" role="listbox" tabIndex={0} aria-label={pluralLabel} onKeyDown={handleListKeyDown}>
+          <div ref={listRef} className="bookings-cards-list row-list sp-list" onKeyDown={onListKeyDown}>
             {renderRows()}
           </div>
-
-          <div className="sheet-backdrop sp-sheet-backdrop" onClick={() => setMobileOpen(false)} />
-          <div className={`sp-detail sp-detail-screen ${mobileOpen ? 'is-open' : ''}`} aria-live="polite">
-            <div className="sheet-drag-handle-bar">
-              <div className="sheet-handle" />
-            </div>
+          <DetailSheet open={mobileOpen} title={detail?.head.title || singularLabel} onClose={closeSheet}>
             {renderDetailContent()}
-          </div>
+          </DetailSheet>
         </section>
       ) : (
-        <section ref={rootRef} className="sp sp-desk desktop-workspace-split has-open-detail" data-sp={pageKey}>
+        <section ref={rootRef} className="sp sp-desk desktop-workspace-split has-open-detail" data-sp={pageKey} aria-label={pluralLabel}>
           <div className="desktop-table-container">
             <div className="desktop-compact-list-view">
               <div className="compact-list-header">
                 {listTitle && (
                   <div className="compact-header-title-row">
-                    <h3 className="compact-header-title">{listTitle}</h3>
+                    <h1 className="compact-header-title">{listTitle}</h1>
                   </div>
                 )}
                 <div className="compact-header-top">
-                  <div className="compact-search-bar">
-                    <Icon name="search" size={15} />
-                    <input type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder={searchPlaceholder} aria-label={searchPlaceholder} />
-                  </div>
-                  {ddOptions.length > 0 && (
-                    <span className="sp-filter-slot">
-                      <DropdownFilter options={ddOptions} value={filterVal} onChange={setFilterVal} compact ariaLabel="Filter" />
-                    </span>
-                  )}
+                  <div className="compact-search-bar">{searchInput}</div>
+                  {filterControl}
                 </div>
                 <div className="sp-tabs">
-                  <div className="compact-tabs-nav tabs-scroller scroll-row" role="tablist">
-                    {tabs.map((t) => {
-                      const on = t.key === activeTab;
-                      const count = searched.filter(t.test).length;
-                      return (
-                        <button
-                          key={t.key}
-                          type="button"
-                          role="tab"
-                          aria-selected={on}
-                          className={`compact-tab-btn ${on ? 'active' : ''}`}
-                          onClick={() => setActiveTab(t.key)}
-                        >
-                          {t.label} ({count})
-                        </button>
-                      );
-                    })}
+                  <div className="compact-tabs-nav tabs-scroller scroll-row" role="tablist" aria-label={`${pluralLabel} by status`}>
+                    {tabButtons}
                   </div>
                 </div>
               </div>
-              <div ref={listRef} className="compact-list-items row-list sp-list" role="listbox" tabIndex={0} aria-label={pluralLabel} onKeyDown={handleListKeyDown}>
+              <div ref={listRef} className="compact-list-items row-list sp-list" onKeyDown={onListKeyDown}>
                 {renderRows()}
               </div>
             </div>
           </div>
-          <aside className={`desktop-details-drawer open sp-detail ${!selectedItem ? 'is-empty' : ''}`} aria-live="polite">
-            {renderDetailContent()}
+          <aside className={`desktop-details-drawer open sp-detail ${!selectedItem ? 'is-empty' : ''}`} aria-label={detail ? `${singularLabel}: ${detail.head.title}` : singularLabel}>
+            {selectedItem ? renderDetailContent() : <div className="sp-detail-body">{renderDetailContent()}</div>}
           </aside>
         </section>
       )}
 
-      {menuState && rowMenu && (
-        <div
-          className="row-menu-dropdown row-floating-menu open"
-          style={{ position: 'fixed', top: menuState.top, left: menuState.left, zIndex: 1200 }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {rowMenu(menuState.item).map((opt) => (
-            <button
-              key={opt.key}
-              type="button"
-              className="dropdown-item-btn"
-              style={opt.danger ? { color: '#DC2626' } : undefined}
-              onClick={() => {
-                const target = menuState.item;
-                setMenuState(null);
-                onRowMenu?.(opt.key, target);
-              }}
-            >
-              <Icon name={opt.icon} size={15} />
-              <span>{opt.label}</span>
-            </button>
-          ))}
-        </div>
+      {menu && rowMenu && (
+        <RowMenu anchor={menu.anchor} options={rowMenu(menu.item)} onClose={() => setMenu(null)} onSelect={(key) => onRowMenu?.(key, menu.item)} />
       )}
     </>
   );

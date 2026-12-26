@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { Icon } from '@/lib/icons';
 import { TEAM_MEMBERS, CHANNEL_PARTNERS, CONTACTS_LIST, type AssigneePerson } from '@/lib/data';
 import { initials } from '@/lib/lead-store';
+import { useDialog } from './useDialog';
 
 const TABS = ['Team Members', 'Channel Partners', 'Contacts'] as const;
 
@@ -33,6 +34,8 @@ export function AssignSheet({
     return needle ? src.filter((p) => `${p.name} ${p.sub}`.toLowerCase().includes(needle)) : src;
   }, [tab, query]);
 
+  const dialogRef = useDialog(open, onClose);
+
   if (!open) return null;
 
   const selectedPerson = list.find((p) => p.id === selectedId) || list[0];
@@ -51,11 +54,11 @@ export function AssignSheet({
   return (
     <div
       className="asg-overlay open"
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="asg-sheet" role="dialog" aria-modal="true" aria-labelledby="asg-title">
+      <div ref={dialogRef} className="asg-sheet" role="dialog" aria-modal="true" aria-labelledby="asg-title">
         <div className="filter-handle" aria-hidden="true" />
         <header className="asg-header">
           <h3 id="asg-title">Assign to</h3>
@@ -109,24 +112,19 @@ export function AssignSheet({
               list.map((p) => {
                 const on = selectedPerson?.id === p.id;
                 return (
-                  <div
-                    key={p.id}
-                    className={`vendor-item-card ${on ? 'selected' : ''}`}
-                    role="radio"
-                    aria-checked={on}
-                    tabIndex={0}
-                    onClick={() => setSelectedId(p.id)}
-                  >
+                  <label key={p.id} className={`vendor-item-card ${on ? 'selected' : ''}`}>
+                    <input type="radio" name="assignee" className="visually-hidden" checked={on} onChange={() => setSelectedId(p.id)} />
                     <div className="vendor-item-left">
                       <div className={`custom-radio ${on ? 'checked' : ''}`}>{on && <Icon name="check" size={10} stroke={3} />}</div>
                       <div className="row-avatar asg-mini-avatar">{initials(p.name)}</div>
                       <div className="vendor-info">
                         <h4>{p.name}</h4>
-                        <p>{p.sub}</p>
+                        <p>
+                          {p.role}, {p.phone}
+                        </p>
                       </div>
                     </div>
-                    {p.badge && <span className="asg-badge">{p.badge}</span>}
-                  </div>
+                  </label>
                 );
               })
             ) : (
@@ -135,10 +133,11 @@ export function AssignSheet({
           </div>
 
           <div className="optional-note-box">
-            <div className="optional-note-label">
-              <Icon name="alertCircle" size={14} /> Optional Note
-            </div>
+            <label className="optional-note-label" htmlFor="asg-note">
+              Note (optional)
+            </label>
             <input
+              id="asg-note"
               type="text"
               className="optional-note-input"
               maxLength={200}
@@ -155,7 +154,7 @@ export function AssignSheet({
           </button>
           <button type="button" className="btn-whatsapp-assign" onClick={handleSubmit}>
             <Icon name="whatsapp" size={18} />
-            <span>Assign &amp; Send on WhatsApp</span>
+            <span>Assign and open WhatsApp</span>
           </button>
         </div>
       </div>

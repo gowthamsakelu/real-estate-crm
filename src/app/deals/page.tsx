@@ -3,12 +3,13 @@
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { useShell } from '@/components/shared/AppShell';
 import { SplitPage } from '@/components/shared/SplitPage';
-import { DetailCard, DetailGrid, HighlightsCard, OverviewCard, Pill, StatRow } from '@/components/shared/PageUi';
+import { DetailCard, DetailGrid, EditButton, HighlightsCard, OverviewCard, Pill, RecordList, StatRow } from '@/components/shared/PageUi';
 import { WizardModal, type WizardStep } from '@/components/shared/WizardModal';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
-import { Icon } from '@/lib/icons';
+import { callPhone, openWhatsApp } from '@/lib/contact';
+import { shortDate } from '@/lib/format';
 import { initials, money, moneyShort, plural } from '@/lib/lead-store';
-import { DEAL_STAGE_MAP, DEAL_STAGES, patchDeal, readDeals, removeDeal, saveDeal, type DealItem, type DealStage } from '@/lib/deal-store';
+import { DEAL_STAGE_MAP, DEAL_STAGES, patchDeal, readDeals, removeDeal, saveDeal, type DealActivity, type DealItem, type DealStage } from '@/lib/deal-store';
 
 const WIZARD_STEPS: WizardStep[] = [
   {
@@ -37,7 +38,7 @@ const WIZARD_STEPS: WizardStep[] = [
       { key: 'bookingAmount', type: 'number', label: 'Booking amount (₹)', placeholder: 'e.g. 1000000', max: 12, half: true },
       { key: 'receivedAmount', type: 'number', label: 'Received amount (₹)', placeholder: 'e.g. 1000000', max: 12, half: true },
       { key: 'commissionAmount', type: 'number', label: 'Commission (₹)', placeholder: 'e.g. 930000', max: 12, half: true },
-      { key: 'expectedCloseDate', type: 'text', label: 'Expected closing date', placeholder: 'YYYY-MM-DD', max: 20, half: true },
+      { key: 'expectedCloseDate', type: 'date', label: 'Expected closing date', placeholder: 'YYYY-MM-DD', max: 20, half: true },
       { key: 'nextFollowUp', type: 'text', label: 'Next follow-up', placeholder: 'e.g. 28 Dec, 11:00 AM', max: 80, half: true },
       { key: 'advisorName', type: 'text', label: 'Sales advisor', placeholder: 'e.g. Aarav Kulkarni', max: 80, half: true },
       { key: 'paymentMode', type: 'text', label: 'Payment mode', placeholder: 'e.g. RTGS + HDFC Home Loan', max: 100, half: true },
@@ -102,14 +103,18 @@ function toFormValues(d: DealItem) {
   };
 }
 
+const ACTIVITY_ICON: Record<DealActivity['kind'], string> = { Call: 'phone', Meeting: 'users', 'Site Visit': 'pin', Task: 'checkCircle', Note: 'note' };
+
 function DealsContent() {
   const { showToast } = useShell();
   const [deals, setDeals] = useState<DealItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [wizard, setWizard] = useState<{ open: boolean; mode: 'add' | 'edit'; record: DealItem | null }>({ open: false, mode: 'add', record: null });
   const [deleteTarget, setDeleteTarget] = useState<DealItem | null>(null);
 
   const reload = useCallback(() => {
     setDeals(readDeals());
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -164,11 +169,13 @@ function DealsContent() {
     <>
       <SplitPage<DealItem>
         pageKey="deals"
-        listTitle="All Deals"
+        listTitle="Deals"
         pluralLabel="Deals"
+        singularLabel="Deal"
+        loading={loading}
         addLabel="Add Deal"
         searchPlaceholder="Search deal, client, property..."
-        subtitle={(items) => `${plural(items.length, 'deal')} · ${moneyShort(items.reduce((s, d) => s + d.dealValue, 0))}`}
+        subtitle={(items) => `${plural(items.length, 'deal')}, ${moneyShort(items.reduce((s, d) => s + d.dealValue, 0))} total`}
         items={deals}
         onAdd={() => setWizard({ open: true, mode: 'add', record: null })}
         tabs={[
@@ -177,8 +184,9 @@ function DealsContent() {
           { key: 'token_paid', label: 'Token Paid', test: (i) => i.stage === 'token_paid' },
           { key: 'agreement', label: 'Agreement', test: (i) => i.stage === 'agreement' || i.stage === 'loan_processing' },
           { key: 'closed_won', label: 'Closed Won', test: (i) => i.stage === 'closed_won' || i.stage === 'registered' },
+          { key: 'lost', label: 'Lost', test: (i) => i.stage === 'lost' },
         ]}
-        filterAllLabel="All Types"
+        filterAllLabel="All types"
         filterOptions={[
           { value: 'Apartment', label: 'Apartment' },
           { value: 'Villa', label: 'Villa' },
@@ -193,25 +201,25 @@ function DealsContent() {
             tile: initials(i.clientName),
             name: i.title,
             pill: <Pill kind={st.pill} label={st.label} />,
-            sub: `${i.clientName} • ${i.location}`,
-            meta: `${moneyShort(i.dealValue)} • Paid ${moneyShort(i.receivedAmount)}`,
+            sub: [i.clientName, i.location].filter(Boolean).join(', '),
+            meta: [moneyShort(i.dealValue), `${moneyShort(i.receivedAmount)} received`],
           };
         }}
         renderDetail={(i) => {
           const st = DEAL_STAGE_MAP[i.stage] || DEAL_STAGE_MAP.negotiation;
           const balance = Math.max(0, i.dealValue - i.receivedAmount);
-          const activities = i.activities || [
-            { id: 'act-def', kind: 'Note' as const, title: 'Deal Created', dateTime: 'Recent', by: i.advisorName, summary: i.notes || 'Deal added to pipeline.' },
-          ];
-          const quotes = i.quotes || [
-            { id: 'q-def', label: 'Current Offer', quotedPrice: i.dealValue, discount: 0, finalOffer: i.dealValue, approvalStatus: 'Approved' as const },
-          ];
-          const documents = i.documents || [
-            { id: 'd-def-1', name: `${i.clientName} KYC`, category: 'KYC' as const, status: 'Verified' as const, meta: 'PAN & Aadhaar' },
-            { id: 'd-def-2', name: 'Booking Form', category: 'Booking Form' as const, status: 'Uploaded' as const, meta: 'Signed' },
-            { id: 'd-def-3', name: 'Agreement for Sale', category: 'Agreement' as const, status: 'Pending' as const, meta: 'In Progress' },
-            { id: 'd-def-4', name: 'Registration Papers', category: 'Registration Papers' as const, status: 'Pending' as const, meta: 'Awaiting Execution' },
-          ];
+          const activities = i.activities || [];
+          const quotes = i.quotes || [];
+          // The papers every deal needs. Nothing is marked as received until it has been.
+          const documents =
+            i.documents ||
+            (['KYC', 'Booking Form', 'Agreement', 'Registration Papers'] as const).map((category) => ({
+              id: category,
+              name: category,
+              category,
+              status: 'Pending' as const,
+              meta: 'Not received yet',
+            }));
           const receipts = i.milestones.filter((m) => m.status === 'Paid');
 
           return {
@@ -219,42 +227,33 @@ function DealsContent() {
               avatar: initials(i.clientName),
               title: i.title,
               pill: <Pill kind={st.pill} label={st.label} />,
-              subtitle: `${i.clientName} · ${i.projectName} (${i.unitNumber})`,
+              subtitle: [i.clientName, i.projectName, i.unitNumber].filter(Boolean).join(', '),
               chips: [
                 { icon: 'pin', text: i.location },
-                { icon: 'chart', text: moneyShort(i.dealValue) },
+                { icon: 'rupee', text: moneyShort(i.dealValue) },
                 { icon: 'user', text: i.advisorName },
               ],
             },
             tabs: [
               { key: 'overview', label: 'Overview' },
               { key: 'activities', label: `Activities (${activities.length})` },
-              { key: 'quotation-payments', label: 'Quotation & Payments' },
+              { key: 'quotation-payments', label: 'Quotes & Payments' },
               { key: 'documents', label: `Documents (${documents.length})` },
             ],
             body: (tab) => {
               if (tab === 'activities') {
                 return (
-                  <DetailCard icon="clock" title="Calls, Meetings, Site Visits, Tasks & Notes">
-                    <div className="sp-group">
-                      {activities.map((a) => (
-                        <div key={a.id} className="sp-linkrow" style={{ alignItems: 'flex-start' }}>
-                          <span className="sp-tile sp-tile-sm">
-                            <Icon name={a.kind === 'Call' ? 'phone' : a.kind === 'Site Visit' ? 'pin' : a.kind === 'Meeting' ? 'users' : 'note'} size={18} />
-                          </span>
-                          <div className="sp-linkrow-text" style={{ whiteSpace: 'normal' }}>
-                            <b>{a.title}</b>
-                            <small>
-                              {a.dateTime} · By {a.by}
-                            </small>
-                            <small style={{ color: '#334155', marginTop: 4, whiteSpace: 'normal' }}>{a.summary}</small>
-                          </div>
-                          <div className="sp-linkrow-right">
-                            <Pill kind="scheduled" label={a.kind} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                  <DetailCard icon="clock" title="Activity">
+                    <RecordList
+                      empty="No calls, meetings or notes recorded for this deal yet."
+                      rows={activities.map((a) => ({
+                        id: a.id,
+                        icon: ACTIVITY_ICON[a.kind],
+                        title: a.title,
+                        sub: `${a.kind} by ${a.by}, ${a.dateTime}`,
+                        note: a.summary,
+                      }))}
+                    />
                   </DetailCard>
                 );
               }
@@ -263,82 +262,52 @@ function DealsContent() {
                   <>
                     <StatRow
                       cards={[
-                        { icon: 'chart', label: 'Booking Amount', value: moneyShort(i.bookingAmount || i.receivedAmount), tone: 'blue' },
-                        { icon: 'checkCircle', label: 'Total Paid', value: moneyShort(i.receivedAmount), tone: 'green' },
-                        { icon: 'clock', label: 'Total Dues', value: moneyShort(balance), tone: 'amber' },
-                        { icon: 'note', label: 'Receipts', value: String(receipts.length), tone: 'purple' },
+                        { label: 'Booking amount', value: moneyShort(i.bookingAmount || i.receivedAmount) },
+                        { label: 'Paid', value: moneyShort(i.receivedAmount) },
+                        { label: 'Balance due', value: moneyShort(balance) },
+                        { label: 'Receipts', value: String(receipts.length) },
                       ]}
                     />
-                    <DetailCard icon="chart" title="Quotation & Negotiation">
-                      <div className="sp-group">
-                        {quotes.map((q) => (
-                          <div key={q.id} className="sp-linkrow" style={{ alignItems: 'flex-start' }}>
-                            <span className="sp-tile sp-tile-sm">
-                              <Icon name="chart" size={18} />
-                            </span>
-                            <div className="sp-linkrow-text">
-                              <b>{q.label}</b>
-                              <small>
-                                Quoted: {moneyShort(q.quotedPrice)} · Discount: {q.discount ? moneyShort(q.discount) : '₹0'}
-                              </small>
-                            </div>
-                            <div className="sp-linkrow-right">
-                              <b>{moneyShort(q.finalOffer)}</b>
-                              <Pill kind={q.approvalStatus === 'Approved' ? 'active' : q.approvalStatus === 'Pending Approval' ? 'warm' : 'draft'} label={q.approvalStatus} />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                    <DetailCard icon="note" title="Quotes">
+                      <RecordList
+                        empty="No quotes recorded for this deal yet."
+                        rows={quotes.map((q) => ({
+                          id: q.id,
+                          title: q.label,
+                          sub: `Quoted ${moneyShort(q.quotedPrice)}, ${q.discount ? `${moneyShort(q.discount)} discount` : 'no discount'}`,
+                          value: moneyShort(q.finalOffer),
+                          right: <Pill kind={q.approvalStatus === 'Approved' ? 'active' : q.approvalStatus === 'Pending Approval' ? 'warm' : 'draft'} label={q.approvalStatus} />,
+                        }))}
+                      />
                     </DetailCard>
-                    <DetailCard icon="chart" title="Payments, Installment Schedule & Receipts">
-                      {i.milestones.length ? (
-                        <div className="sp-group">
-                          {i.milestones.map((m, idx) => (
-                            <div key={idx} className="sp-linkrow">
-                              <span className="sp-tile sp-tile-sm">
-                                <Icon name={m.status === 'Paid' ? 'checkCircle' : 'clock'} size={18} />
-                              </span>
-                              <div className="sp-linkrow-text">
-                                <b>{m.label}</b>
-                                <small>
-                                  {m.status === 'Paid' ? `Receipt: ${m.receiptNo || 'Issued'}` : `Due: ${m.dueDate || 'Scheduled'}`}
-                                </small>
-                              </div>
-                              <div className="sp-linkrow-right">
-                                <b>{moneyShort(m.amount)}</b>
-                                <Pill kind={m.status === 'Paid' ? 'active' : 'warm'} label={m.status} />
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="sp-none">No payment milestones added yet.</p>
-                      )}
+                    <DetailCard icon="rupee" title="Payment schedule">
+                      <RecordList
+                        empty="No payment milestones added yet."
+                        rows={i.milestones.map((m, idx) => ({
+                          id: `${idx}-${m.label}`,
+                          title: m.label,
+                          sub: m.status === 'Paid' ? (m.receiptNo ? `Receipt ${m.receiptNo}` : 'Paid') : m.dueDate ? `Due ${m.dueDate}` : 'No due date set',
+                          value: moneyShort(m.amount),
+                          right: <Pill kind={m.status === 'Paid' ? 'active' : 'warm'} label={m.status} />,
+                        }))}
+                      />
                     </DetailCard>
                   </>
                 );
               }
               if (tab === 'documents') {
                 return (
-                  <DetailCard icon="note" title="KYC, Booking Form, Agreement & Registration Papers">
-                    <div className="sp-group">
-                      {documents.map((doc) => (
-                        <div key={doc.id} className="sp-linkrow">
-                          <span className="sp-tile sp-tile-sm">
-                            <Icon name="note" size={18} />
-                          </span>
-                          <div className="sp-linkrow-text">
-                            <b>{doc.name}</b>
-                            <small>
-                              {doc.category} · {doc.meta}
-                            </small>
-                          </div>
-                          <div className="sp-linkrow-right">
-                            <Pill kind={doc.status === 'Pending' ? 'warm' : 'active'} label={doc.status} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                  <DetailCard icon="note" title="Documents">
+                    <RecordList
+                      empty="No documents recorded for this deal yet."
+                      rows={documents.map((doc) => ({
+                        id: doc.id,
+                        icon: 'note',
+                        title: doc.name,
+                        sub: doc.name === doc.category ? doc.meta : `${doc.category}, ${doc.meta}`,
+                        right: <Pill kind={doc.status === 'Pending' ? 'warm' : 'active'} label={doc.status} />,
+                      }))}
+                    />
                   </DetailCard>
                 );
               }
@@ -346,39 +315,28 @@ function DealsContent() {
                 <>
                   <StatRow
                     cards={[
-                      { icon: 'chart', label: 'Deal Value', value: moneyShort(i.dealValue), tone: 'blue' },
-                      { icon: 'checkCircle', label: 'Received', value: moneyShort(i.receivedAmount), tone: 'green' },
-                      { icon: 'clock', label: 'Balance Due', value: moneyShort(balance), tone: 'amber' },
-                      { icon: 'briefcase', label: 'Commission', value: moneyShort(i.commissionAmount), tone: 'purple' },
+                      { label: 'Deal value', value: moneyShort(i.dealValue) },
+                      { label: 'Received', value: moneyShort(i.receivedAmount) },
+                      { label: 'Balance due', value: moneyShort(balance) },
+                      { label: 'Commission', value: moneyShort(i.commissionAmount) },
                     ]}
                   />
                   <DetailCard
                     icon="briefcase"
-                    title="Deal Overview"
-                    right={
-                      <button
-                        type="button"
-                        className="btn-edit-action"
-                        title="Edit Deal"
-                        onClick={() => setWizard({ open: true, mode: 'edit', record: i })}
-                      >
-                        <Icon name="edit" size={14} />
-                        Edit
-                      </button>
-                    }
+                    title="Deal"
+                    right={<EditButton what="deal" onClick={() => setWizard({ open: true, mode: 'edit', record: i })} />}
                   >
                     <DetailGrid
                       pairs={[
-                        ['Deal Value', money(i.dealValue)],
                         ['Stage', st.label],
                         ['Source', i.source || '—'],
-                        ['Expected Closing Date', i.expectedCloseDate || '—'],
+                        i.closedOn ? ['Closed on', shortDate(i.closedOn)] : ['Expected closing', i.expectedCloseDate ? shortDate(i.expectedCloseDate) : '—'],
                         ['Next Follow-up', i.nextFollowUp || '—'],
                         ['Sales Advisor', i.advisorName],
                       ]}
                     />
                   </DetailCard>
-                  <DetailCard icon="user" title="Buyer Details">
+                  <DetailCard icon="user" title="Buyer">
                     <DetailGrid
                       pairs={[
                         ['Buyer Name', i.clientName],
@@ -390,7 +348,7 @@ function DealsContent() {
                   </DetailCard>
                   <DetailCard
                     icon="building"
-                    title="Property / Unit"
+                    title="Unit"
                     right={<Pill kind={i.unitAvailability === 'Sold' ? 'converted' : 'active'} label={i.unitAvailability} />}
                   >
                     <DetailGrid
@@ -401,54 +359,42 @@ function DealsContent() {
                         ['Property Type', i.propertyType],
                         ['Location', i.location],
                         ['Unit Price', money(i.dealValue)],
-                        ['Availability', i.unitAvailability],
                         ['Payment Mode', i.paymentMode || '—'],
                       ]}
                     />
                   </DetailCard>
-                  <OverviewCard text={i.buyerRequirements || i.notes} title="Buyer Requirements & Notes" />
-                  <HighlightsCard items={i.coApplicants} title="Co-Applicants & Joint Holders" />
+                  <OverviewCard text={i.buyerRequirements || i.notes} title="Requirements and notes" />
+                  <HighlightsCard items={i.coApplicants} title="Co-applicants" icon="users" />
                 </>
               );
             },
             foot: {
-              primary: {
-                label: i.stage === 'closed_won' ? 'Deal Closed Won' : 'Mark Closed Won',
-                icon: 'checkCircle',
-                onClick: () => setStage(i, 'closed_won'),
-              },
+              primary: i.stage === 'closed_won' ? undefined : { label: 'Mark Closed Won', icon: 'checkCircle', onClick: () => setStage(i, 'closed_won') },
               quick: [
                 {
                   label: 'Call',
                   icon: 'phone',
                   tone: 'call',
                   disabled: !i.clientPhone,
-                  onClick: () => {
-                    if (i.clientPhone) window.location.href = `tel:${i.clientPhone.replace(/\s+/g, '')}`;
-                  },
+                  onClick: () => callPhone(i.clientPhone),
                 },
                 {
-                  label: 'Message',
-                  icon: 'message',
+                  label: 'WhatsApp',
+                  icon: 'whatsapp',
                   tone: 'msg',
                   disabled: !i.clientPhone,
-                  onClick: () => {
-                    const digits = i.clientPhone.replace(/\D+/g, '');
-                    if (!digits) return;
-                    window.open(`https://wa.me/${digits}?text=${encodeURIComponent(`Hi ${i.clientName}, update regarding ${i.title}.`)}`, '_blank', 'noopener');
-                  },
+                  onClick: () => openWhatsApp(i.clientPhone, `Hi ${i.clientName}, update regarding ${i.title}.`),
                 },
                 { label: 'Edit', icon: 'edit', tone: 'fwd', onClick: () => setWizard({ open: true, mode: 'edit', record: i }) },
-                { label: 'More', icon: 'more', tone: 'more', onClick: () => {} },
               ],
             },
           };
         }}
         rowMenu={(i) =>
           [
-            { key: 'token_paid', label: 'Mark Token Paid', icon: 'checkCircle' },
+            { key: 'token_paid', label: 'Mark Token Paid', icon: 'rupee' },
             { key: 'agreement', label: 'Move to Agreement', icon: 'note' },
-            { key: 'closed_won', label: 'Mark Closed Won', icon: 'sparkles' },
+            { key: 'closed_won', label: 'Mark Closed Won', icon: 'checkCircle' },
             { key: 'edit', label: 'Edit Deal', icon: 'edit' },
             { key: 'delete', label: 'Delete Deal', icon: 'trash', danger: true },
           ].filter((m) => m.key !== i.stage)

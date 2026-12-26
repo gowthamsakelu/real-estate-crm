@@ -1,15 +1,40 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useShell } from '@/components/shared/AppShell';
 import { DropdownFilter } from '@/components/shared/DropdownFilter';
-import { DetailCard, DetailGrid, DetailHeader, HighlightsCard, OverviewCard, Pill, StatRow } from '@/components/shared/PageUi';
+import {
+  DetailCard,
+  DetailGrid,
+  DetailHeader,
+  EditButton,
+  EmptyState,
+  HighlightsCard,
+  OverviewCard,
+  Pill,
+  PillGroup,
+  RecordList,
+  StatRow,
+  type RecordRow,
+} from '@/components/shared/PageUi';
+import { RowMenu, type RowMenuOption, type RowMenuTarget } from '@/components/shared/RowMenu';
 import { WizardModal, type WizardStep } from '@/components/shared/WizardModal';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
+import { openWhatsApp } from '@/lib/contact';
+import { shortDateTime } from '@/lib/format';
 import { Icon } from '@/lib/icons';
-import { initials, money, moneyShort, plural, readLeads } from '@/lib/lead-store';
-import { patchProperty, readProperties, removeProperty, saveProperty, type PropertyItem, type PropertyStatus } from '@/lib/property-store';
+import { initials, money, moneyShort, plural, readLeads, STAGE_MAP } from '@/lib/lead-store';
+import {
+  patchProperty,
+  readProperties,
+  removeProperty,
+  saveProperty,
+  type PropertyDocument,
+  type PropertyItem,
+  type PropertyStatus,
+} from '@/lib/property-store';
+import { readVisits, VISIT_STATUS_PILL } from '@/lib/site-visit-store';
 
 const WIZARD_STEPS: WizardStep[] = [
   {
@@ -17,7 +42,7 @@ const WIZARD_STEPS: WizardStep[] = [
     title: 'Property Basics',
     sub: 'Title, project, micro-market, and listing status.',
     fields: [
-      { key: 'name', type: 'text', label: 'Property title', placeholder: 'e.g. Bayview Residences · 14th Floor', max: 120 },
+      { key: 'name', type: 'text', label: 'Property title', placeholder: 'e.g. Bayview Residences, 14th Floor', max: 120 },
       { key: 'project', type: 'text', label: 'Project / Society', placeholder: 'e.g. Bayview Residences', max: 120, half: true },
       { key: 'assignedAgent', type: 'text', label: 'Assigned agent', placeholder: 'e.g. Aarav Kulkarni', max: 80, half: true },
       { key: 'city', type: 'text', label: 'City', placeholder: 'e.g. Mumbai', max: 80, half: true },
@@ -119,6 +144,14 @@ function toFormValues(p: PropertyItem) {
   };
 }
 
+const PROPERTY_TYPES = ['Apartment', 'Villa', 'Plot', 'Commercial', 'Penthouse'];
+const LISTED_FOR: Record<PropertyItem['interestType'], string> = { Buy: 'For sale', Rent: 'For rent', Invest: 'Investment' };
+const MEDIA_ICON: Record<string, string> = { Photo: 'image', 'Floor Plan': 'layers', 'Video Tour': 'play' };
+
+/** "3 BHK Apartment". Plots and offices store their area as the configuration, so only the type is shown for them. */
+const typeText = (i: PropertyItem) => (/\d\s*sq\.?\s*ft/i.test(i.configuration) ? i.propertyType : [i.configuration, i.propertyType].filter(Boolean).join(' '));
+const areaText = (i: PropertyItem) => (i.areaSqFt ? `${i.areaSqFt.toLocaleString('en-IN')} sq.ft` : '—');
+
 function getMatchedLeadsForProperty(i: PropertyItem) {
   const allLeads = readLeads();
   return allLeads.filter(
@@ -128,23 +161,337 @@ function getMatchedLeadsForProperty(i: PropertyItem) {
   );
 }
 
+/** Visits booked on the Site Visits page for this project, then older ones that only exist on the property itself. */
+function visitRows(i: PropertyItem): RecordRow[] {
+  const project = i.project.trim().toLowerCase();
+  const booked = readVisits().filter((v) => project && v.projectOrUnit.toLowerCase().includes(project));
+  const names = new Set(booked.map((v) => v.buyerName));
+  return [
+    ...booked.map((v) => ({
+      id: v.id,
+      letters: initials(v.buyerName),
+      title: v.buyerName,
+      sub: `${shortDateTime(v.visitDate, v.visitTime)}, with ${v.assignedAgent}`,
+      note: v.agentRemarks,
+      href: `/site-visits?selected=${encodeURIComponent(v.id)}`,
+      right: <Pill kind={VISIT_STATUS_PILL[v.status]} label={v.status} />,
+    })),
+    ...(i.visits || [])
+      .filter((v) => !names.has(v.leadName))
+      .map((v) => ({
+        id: v.id,
+        letters: initials(v.leadName),
+        title: v.leadName,
+        sub: `${v.dateTime}, with ${v.advisor}`,
+        note: v.feedback,
+        right: <Pill kind={v.status === 'Completed' ? 'converted' : 'scheduled'} label={v.status} />,
+      })),
+  ];
+}
+
+const DOCUMENT_CHECKLIST: PropertyDocument['category'][] = ['Brochure', 'RERA Certificate', 'Title Papers', 'Approvals'];
+
+/** A property without documents shows what is still to be collected, not files that do not exist. */
+function documentRows(i: PropertyItem): RecordRow[] {
+  const docs: PropertyDocument[] = i.documents?.length
+    ? i.documents
+    : DOCUMENT_CHECKLIST.map((category) => ({ id: category, name: category, category, status: 'Pending', meta: 'No file attached' }));
+  return docs.map((d) => ({
+    id: d.id,
+    icon: 'note',
+    title: d.name,
+    sub: d.name === d.category ? d.meta : `${d.category}, ${d.meta}`,
+    right: <Pill kind={d.status === 'Pending' ? 'warm' : 'active'} label={d.status} />,
+  }));
+}
+
+const menuOptions = (item: PropertyItem): RowMenuOption[] => [
+  { key: 'toggle-status', label: item.status === 'active' ? 'Move to Draft' : 'Mark Active', icon: item.status === 'active' ? 'note' : 'checkCircle' },
+  { key: 'toggle-featured', label: item.featured ? 'Remove from Featured' : 'Mark as Featured', icon: 'star' },
+  { key: 'edit', label: 'Edit Property', icon: 'edit' },
+  { key: 'delete', label: 'Delete Property', icon: 'trash', danger: true },
+];
+
+type DetailTab = 'overview' | 'site-visits' | 'documents' | 'pricing' | 'leads';
+
+function PropertyDetail({
+  item: i,
+  onBack,
+  onEdit,
+  onMenu,
+}: {
+  item: PropertyItem;
+  onBack: () => void;
+  onEdit: () => void;
+  onMenu: (anchor: HTMLElement) => void;
+}) {
+  const router = useRouter();
+  const phone = useShell().layout === 'mobile';
+  const [tab, setTab] = useState<DetailTab>('overview');
+  const topRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    topRef.current?.scrollIntoView({ block: 'start' });
+  }, []);
+
+  const matchedLeads = getMatchedLeadsForProperty(i);
+  const visits = visitRows(i);
+  const documents = documentRows(i);
+  const media = i.media || [];
+
+  const createLead = () => {
+    const params = new URLSearchParams({
+      add: i.project || i.name,
+      interestType: i.interestType,
+      propertyType: i.propertyType,
+      configuration: i.configuration,
+      preferredLocation: i.location,
+    });
+    router.push(`/leads?${params}`);
+  };
+
+  const tabs: { key: DetailTab; label: string }[] = [
+    { key: 'overview', label: 'Overview' },
+    { key: 'site-visits', label: `Site Visits (${visits.length})` },
+    { key: 'documents', label: `Documents (${documents.length})` },
+    { key: 'pricing', label: 'Pricing & Media' },
+    { key: 'leads', label: `Matching Leads (${matchedLeads.length})` },
+  ];
+
+  return (
+    <div ref={topRef} className="prop-full-shell">
+      <button type="button" className="btn-secondary-desktop prop-back" onClick={onBack}>
+        <Icon name="chevronLeft" size={16} />
+        All properties
+      </button>
+
+      <div className="prop-head">
+        <DetailHeader
+          avatar={<Icon name="building" size={24} />}
+          // On phones the page title is in the top bar.
+          heading={phone ? 'h2' : 'h1'}
+          title={i.name}
+          pill={
+            <PillGroup>
+              <Pill kind={i.status} label={i.status === 'active' ? 'Active' : 'Draft'} />
+              {i.featured && <Pill kind="scheduled" label="Featured" />}
+            </PillGroup>
+          }
+          subtitle={i.location || i.city}
+        />
+        <div className="prop-head-actions">
+          <button type="button" className="btn-primary-desktop" onClick={createLead}>
+            <Icon name="plus" size={16} />
+            Create Lead
+          </button>
+          <button
+            type="button"
+            className="btn-secondary-desktop"
+            onClick={() => router.push(`/site-visits?schedule=${encodeURIComponent(i.project || i.name)}&location=${encodeURIComponent(i.location)}`)}
+          >
+            <Icon name="calendar" size={16} />
+            Schedule Visit
+          </button>
+          <button
+            type="button"
+            className="btn-secondary-desktop"
+            onClick={() =>
+              openWhatsApp('', `*${i.name}*\nLocation: ${i.location}\nConfig: ${i.configuration} (${areaText(i)})\nPrice: ${moneyShort(i.price)}\nPossession: ${i.possession}`)
+            }
+          >
+            <Icon name="whatsapp" size={16} />
+            Share
+          </button>
+          <button type="button" className="btn-secondary-desktop btn-icon-only" aria-label={`More actions for ${i.name}`} aria-haspopup="menu" onClick={(e) => onMenu(e.currentTarget)}>
+            <Icon name="more" size={16} />
+          </button>
+        </div>
+      </div>
+
+      <StatRow
+        cards={[
+          { label: i.interestType === 'Rent' ? 'Rent' : 'Asking price', value: moneyShort(i.price) },
+          { label: 'Type', value: typeText(i) },
+          { label: 'Area', value: areaText(i) },
+          { label: 'Possession', value: i.possession || '—' },
+        ]}
+      />
+
+      <div className="sheet-tabs-nav desktop-tabs-nav prop-tabs scroll-row" role="tablist" aria-label="Property sections">
+        {tabs.map((t) => (
+          <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={`sheet-tab-btn ${tab === t.key ? 'active' : ''}`} onClick={() => setTab(t.key)}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      <div key={tab} className={`prop-detail-body list-fade ${tab === 'overview' || tab === 'pricing' ? 'prop-detail-cols' : ''}`}>
+        {tab === 'overview' && (
+          <>
+            <div className="prop-detail-col">
+              <DetailCard icon="building" title="Property" right={<EditButton what="property" onClick={onEdit} />}>
+                <DetailGrid
+                  pairs={[
+                    ['Property ID', i.id],
+                    ['Project', i.project],
+                    ['Type', i.propertyType],
+                    ['Listed', LISTED_FOR[i.interestType]],
+                    ['Floor / Unit', i.floor],
+                    ['Facing', i.facing],
+                    ['RERA ID', i.reraId || 'Not added'],
+                    ['Assigned Agent', i.assignedAgent || 'Unassigned'],
+                  ]}
+                />
+              </DetailCard>
+              <OverviewCard text={i.description} title="Description" />
+            </div>
+            <div className="prop-detail-col">
+              <DetailCard icon="user" title="Owner" right={i.ownerStatus && <Pill kind={i.ownerStatus === 'Pending KYC' ? 'warm' : 'active'} label={i.ownerStatus} />}>
+                <DetailGrid
+                  pairs={[
+                    ['Name', i.ownerName || '—'],
+                    ['Phone', i.ownerPhone || '—'],
+                    ['Email', i.ownerEmail || '—'],
+                  ]}
+                />
+              </DetailCard>
+              <HighlightsCard items={i.amenities} title="Amenities" />
+            </div>
+          </>
+        )}
+
+        {tab === 'site-visits' && (
+          <DetailCard icon="calendar" title="Site visits">
+            <RecordList rows={visits} empty="No site visits for this project yet." />
+          </DetailCard>
+        )}
+
+        {tab === 'documents' && (
+          <DetailCard icon="note" title="Documents">
+            <RecordList rows={documents} empty="No documents yet." />
+          </DetailCard>
+        )}
+
+        {tab === 'pricing' && (
+          <>
+            <DetailCard icon="rupee" title="Pricing" right={<EditButton what="pricing" onClick={onEdit} />}>
+              <DetailGrid
+                pairs={[
+                  [i.interestType === 'Rent' ? 'Rent' : 'Asking Price', money(i.price)],
+                  ['Rate per sq.ft', i.pricePerSqFt ? money(i.pricePerSqFt) : '—'],
+                  ['Token / Booking', i.tokenAmount ? money(i.tokenAmount) : '—'],
+                  ['Carpet / Plot Area', areaText(i)],
+                ]}
+              />
+            </DetailCard>
+            <DetailCard icon="image" title="Photos, plans and tours">
+              <RecordList
+                empty="No photos or floor plans added yet."
+                rows={media.map((m) => ({ id: m.id, icon: MEDIA_ICON[m.kind] || 'image', title: m.label, sub: `${m.kind}, ${m.meta}` }))}
+              />
+            </DetailCard>
+          </>
+        )}
+
+        {tab === 'leads' && (
+          <DetailCard icon="users" title="Leads looking for this type or city">
+            <RecordList
+              empty="No open requirement matches this property type or city yet."
+              rows={matchedLeads.map((l) => ({
+                id: l.id,
+                letters: initials(l.name),
+                title: l.name,
+                sub: [[l.configuration, l.propertyType].filter(Boolean).join(' '), l.preferredLocation].filter(Boolean).join(', '),
+                note: l.assignedToName ? `With ${l.assignedToName}` : 'Unassigned',
+                href: `/leads?selected=${encodeURIComponent(l.id)}`,
+                right: <Pill kind={STAGE_MAP[l.status]?.pill || 'new'} label={STAGE_MAP[l.status]?.label || l.status} />,
+              }))}
+            />
+          </DetailCard>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PropertyCard({ item: i, onOpen, onMenu }: { item: PropertyItem; onOpen: () => void; onMenu: (anchor: HTMLElement) => void }) {
+  return (
+    <article className="prop-card">
+      <div className="prop-card-head">
+        <h2 className="prop-card-title">
+          <button type="button" className="row-open" onClick={onOpen}>
+            {i.name}
+          </button>
+        </h2>
+        <button type="button" className="card-circle-action-btn btn-action-more" aria-label={`More actions for ${i.name}`} aria-haspopup="menu" onClick={(e) => onMenu(e.currentTarget)}>
+          <Icon name="more" size={15} />
+        </button>
+      </div>
+      <p className="prop-card-loc">{i.location || i.city || 'No location yet'}</p>
+      <p className="prop-card-price">
+        <b>{moneyShort(i.price)}</b>
+        <span>{LISTED_FOR[i.interestType]}</span>
+      </p>
+      <dl className="prop-card-specs">
+        <div>
+          <dt>Type</dt>
+          <dd>{typeText(i)}</dd>
+        </div>
+        <div>
+          <dt>Area</dt>
+          <dd>{areaText(i)}</dd>
+        </div>
+        <div>
+          <dt>Matches</dt>
+          <dd>{plural(getMatchedLeadsForProperty(i).length, 'lead')}</dd>
+        </div>
+      </dl>
+      <div className="prop-card-foot">
+        <PillGroup>
+          <Pill kind={i.status} label={i.status === 'active' ? 'Active' : 'Draft'} />
+          {i.featured && <Pill kind="scheduled" label="Featured" />}
+        </PillGroup>
+        <span>{i.assignedAgent || 'Unassigned'}</span>
+      </div>
+    </article>
+  );
+}
+
+const STATUS_TABS: { key: string; label: string; test: (p: PropertyItem) => boolean }[] = [
+  { key: 'all', label: 'All', test: () => true },
+  { key: 'active', label: 'Active', test: (p) => p.status === 'active' },
+  { key: 'draft', label: 'Draft', test: (p) => p.status === 'draft' },
+  { key: 'featured', label: 'Featured', test: (p) => p.featured },
+];
+
 function PropertiesContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { showToast, globalSearch, setAddButton } = useShell();
+  const { layout, showToast, setAddButton, setHeaderLine } = useShell();
+  const phone = layout === 'mobile';
 
   const [properties, setProperties] = useState<PropertyItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState('');
-  const [statusTab, setStatusTab] = useState<'all' | 'active' | 'draft' | 'featured'>('all');
+  const [statusTab, setStatusTab] = useState('all');
   const [cityFilter, setCityFilter] = useState('');
-  const [typeFilter, setTypeFilter] = useState('');
-  const [selectedId, setSelectedId] = useState<string | null>(searchParams.get('selected'));
-  const [detailTab, setDetailTab] = useState<'overview' | 'site-visits' | 'documents' | 'pricing' | 'leads'>('overview');
-  const [galleryIdx, setGalleryIdx] = useState(0);
-  const [menuState, setMenuState] = useState<{ item: PropertyItem; top: number; left: number } | null>(null);
+  const [menu, setMenu] = useState<RowMenuTarget<PropertyItem> | null>(null);
   const [wizard, setWizard] = useState<{ open: boolean; mode: 'add' | 'edit'; record: PropertyItem | null }>({ open: false, mode: 'add', record: null });
   const [deleteTarget, setDeleteTarget] = useState<PropertyItem | null>(null);
+
+  // The open property and the filters other pages link with live in the address, so Back and shared links work.
+  const selectedId = searchParams.get('selected');
+  const projectFilter = searchParams.get('project') || '';
+  const typeFilter = searchParams.get('type') || '';
+
+  const hrefWith = (changes: Record<string, string>) => {
+    const params = new URLSearchParams(searchParams.toString());
+    Object.entries(changes).forEach(([key, value]) => (value ? params.set(key, value) : params.delete(key)));
+    const query = params.toString();
+    return query ? `/properties?${query}` : '/properties';
+  };
+  const openProperty = (id: string) => router.push(hrefWith({ selected: id }), { scroll: false });
+  const closeProperty = () => router.push(hrefWith({ selected: '' }), { scroll: false });
+  const setFilter = (changes: Record<string, string>) => router.replace(hrefWith(changes), { scroll: false });
 
   const reload = useCallback(() => {
     setProperties(readProperties());
@@ -160,53 +507,35 @@ function PropertiesContent() {
     return () => setAddButton(null, null);
   }, [setAddButton]);
 
+  const headerLine = loading ? '' : `${plural(properties.length, 'property', 'properties')}, ${properties.filter((p) => p.status === 'active').length} active`;
   useEffect(() => {
-    const s = searchParams.get('selected');
-    setSelectedId(s);
-    setGalleryIdx(0);
-    setDetailTab('overview');
-  }, [searchParams]);
+    setHeaderLine(headerLine);
+    return () => setHeaderLine('');
+  }, [headerLine, setHeaderLine]);
 
-  useEffect(() => {
-    if (!menuState) return;
-    const close = () => setMenuState(null);
-    window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
-  }, [menuState]);
-
-  const locationOptions = useMemo(() => {
+  const cityOptions = useMemo(() => {
     const cities = [...new Set(properties.map((p) => p.city).filter(Boolean))].sort();
-    return [{ value: '', label: 'All Cities' }, ...cities.map((c) => ({ value: c, label: c }))];
+    return [{ value: '', label: 'All cities' }, ...cities.map((c) => ({ value: c, label: c }))];
   }, [properties]);
 
-  const filtered = useMemo(() => {
-    const needle = (q || globalSearch).trim().toLowerCase();
+  const searched = useMemo(() => {
+    const needle = q.trim().toLowerCase();
     return properties.filter((i) => {
-      if (statusTab === 'active' && i.status !== 'active') return false;
-      if (statusTab === 'draft' && i.status !== 'draft') return false;
-      if (statusTab === 'featured' && !i.featured) return false;
+      if (projectFilter && i.project !== projectFilter) return false;
       if (cityFilter && i.city !== cityFilter) return false;
       if (typeFilter && i.propertyType !== typeFilter) return false;
-      if (!needle) return true;
-      return `${i.id} ${i.name} ${i.project} ${i.location} ${i.city} ${i.propertyType} ${i.configuration} ${i.reraId}`.toLowerCase().includes(needle);
+      return !needle || `${i.id} ${i.name} ${i.project} ${i.location} ${i.city} ${i.propertyType} ${i.configuration} ${i.reraId}`.toLowerCase().includes(needle);
     });
-  }, [properties, q, globalSearch, statusTab, cityFilter, typeFilter]);
+  }, [properties, q, projectFilter, cityFilter, typeFilter]);
 
-  const selectedProperty = useMemo(
-    () => (selectedId ? properties.find((p) => p.id === selectedId) || null : null),
-    [properties, selectedId]
-  );
+  const visible = searched.filter(STATUS_TABS.find((t) => t.key === statusTab)!.test);
+  const selected = selectedId ? properties.find((p) => p.id === selectedId) || null : null;
 
-  const openProperty = (id: string) => {
-    setSelectedId(id);
-    setGalleryIdx(0);
-    setDetailTab('overview');
-    router.push(`/properties?selected=${encodeURIComponent(id)}`, { scroll: false });
-  };
-
-  const closeProperty = () => {
-    setSelectedId(null);
-    router.push('/properties', { scroll: false });
+  const clearFilters = () => {
+    setQ('');
+    setCityFilter('');
+    setStatusTab('all');
+    setFilter({ project: '', type: '' });
   };
 
   const handleSave = (v: typeof BLANK_FORM, mode: 'add' | 'edit') => {
@@ -247,498 +576,125 @@ function PropertiesContent() {
     showToast(mode === 'edit' ? 'Property updated.' : 'Property added.');
   };
 
-  const renderMenu = () => {
-    if (!menuState) return null;
-    const item = menuState.item;
-    const opts = [
-      { key: 'toggle-status', label: item.status === 'active' ? 'Move to Draft' : 'Mark Active', icon: 'checkCircle' },
-      { key: 'toggle-featured', label: item.featured ? 'Remove Featured' : 'Mark Featured', icon: 'sparkles' },
-      { key: 'edit', label: 'Edit Property', icon: 'edit' },
-      { key: 'delete', label: 'Delete Property', icon: 'trash', danger: true },
-    ];
-    return (
-      <div
-        className="row-menu-dropdown row-floating-menu open"
-        style={{ position: 'fixed', top: menuState.top, left: menuState.left, zIndex: 1200 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {opts.map((opt) => (
-          <button
-            key={opt.key}
-            type="button"
-            className={`row-menu-item ${opt.danger ? 'danger' : ''}`}
-            onClick={() => {
-              setMenuState(null);
-              if (opt.key === 'toggle-status') {
-                const nextStatus = item.status === 'active' ? 'draft' : 'active';
-                patchProperty(item.id, { status: nextStatus });
-                reload();
-                showToast(`Property marked ${nextStatus}.`);
-              } else if (opt.key === 'toggle-featured') {
-                patchProperty(item.id, { featured: !item.featured });
-                reload();
-                showToast(!item.featured ? 'Marked as Featured.' : 'Removed from Featured.');
-              } else if (opt.key === 'edit') {
-                setWizard({ open: true, mode: 'edit', record: item });
-              } else if (opt.key === 'delete') {
-                setDeleteTarget(item);
-              }
-            }}
-          >
-            <Icon name={opt.icon} size={14} />
-            {opt.label}
-          </button>
-        ))}
-      </div>
-    );
+  const onMenuSelect = (key: string, item: PropertyItem) => {
+    if (key === 'toggle-status') {
+      const status = item.status === 'active' ? 'draft' : 'active';
+      patchProperty(item.id, { status });
+      reload();
+      showToast(status === 'active' ? 'Property is active.' : 'Property moved to draft.');
+    } else if (key === 'toggle-featured') {
+      patchProperty(item.id, { featured: !item.featured });
+      reload();
+      showToast(item.featured ? 'Removed from Featured.' : 'Marked as Featured.');
+    } else if (key === 'edit') {
+      setWizard({ open: true, mode: 'edit', record: item });
+    } else if (key === 'delete') {
+      setDeleteTarget(item);
+    }
   };
 
-  const renderFullDetail = (i: PropertyItem) => {
-    const matchedLeads = getMatchedLeadsForProperty(i);
-    const visits = i.visits || [
-      { id: 'v-def-1', leadName: 'Walk-in Prospect', advisor: i.assignedAgent || 'Aarav Kulkarni', dateTime: '28 Dec 2026, 11:00 AM', status: 'Scheduled' as const, feedback: 'Awaiting site walkthrough.' },
-    ];
-    const documents = i.documents || [
-      { id: 'd-def-1', name: `${i.project} Brochure`, category: 'Brochure' as const, status: 'Uploaded' as const, meta: 'PDF · 3.1 MB' },
-      { id: 'd-def-2', name: 'RERA Registration Certificate', category: 'RERA Certificate' as const, status: (i.reraId ? 'Verified' : 'Pending') as 'Verified' | 'Pending', meta: i.reraId || 'Pending' },
-      { id: 'd-def-3', name: 'Title Papers & Legal Opinion', category: 'Title Papers' as const, status: 'Verified' as const, meta: 'Clear Title' },
-      { id: 'd-def-4', name: 'Municipal & Plan Approvals', category: 'Approvals' as const, status: 'Verified' as const, meta: 'Approved' },
-    ];
-    const media = i.media?.length
-      ? i.media
-      : [
-          { id: 'm-def-1', label: `${i.name} — Exterior & Living`, kind: 'Photo' as const, meta: 'Photo Placeholder · HD Gallery' },
-          { id: 'm-def-2', label: `${i.configuration || i.propertyType} Floor Plan`, kind: 'Floor Plan' as const, meta: `${i.areaSqFt.toLocaleString('en-IN')} sq.ft` },
-          { id: 'm-def-3', label: `${i.project} Amenities & Surroundings`, kind: 'Photo' as const, meta: 'Photo Placeholder' },
-        ];
-    const activeMedia = media[galleryIdx] || media[0];
+  const openMenu = (item: PropertyItem) => (anchor: HTMLElement) => setMenu((cur) => (cur?.anchor === anchor ? null : { item, anchor }));
 
-    const tabs = [
-      { key: 'overview' as const, label: 'Overview' },
-      { key: 'site-visits' as const, label: `Site Visits (${visits.length})` },
-      { key: 'documents' as const, label: `Documents (${documents.length})` },
-      { key: 'pricing' as const, label: 'Units & Pricing' },
-      { key: 'leads' as const, label: `Matched Leads (${matchedLeads.length})` },
-    ];
-
+  const renderList = () => {
+    if (loading) {
+      return (
+        <div className="prop-grid" aria-busy="true" aria-label="Loading properties">
+          {[0, 1, 2, 3, 4, 5].map((idx) => (
+            <div key={idx} className="prop-card">
+              <div className="skel" style={{ height: 18, width: '70%' }} />
+              <div className="skel" style={{ height: 13, width: '45%' }} />
+              <div className="skel" style={{ height: 96 }} />
+            </div>
+          ))}
+        </div>
+      );
+    }
+    if (!properties.length) {
+      return (
+        <EmptyState
+          icon="building"
+          title="No properties yet"
+          text="Properties you add will be listed here."
+          action={{ label: 'Add Property', onClick: () => setWizard({ open: true, mode: 'add', record: null }) }}
+        />
+      );
+    }
+    if (!visible.length) {
+      return (
+        <EmptyState
+          icon="search"
+          title="No properties here"
+          text={projectFilter && !searched.length ? `${projectFilter} has no properties that match.` : 'Nothing matches this search and these filters.'}
+          action={{ label: 'Clear search and filters', onClick: clearFilters }}
+        />
+      );
+    }
     return (
-      <div className="prop-full-shell list-fade">
-        <div className="prop-back-bar">
-          <button type="button" className="btn-secondary-desktop" onClick={closeProperty}>
-            <Icon name="chevronRight" size={14} className="rotate-180" />
-            ← Back to Properties
-          </button>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <button type="button" className="btn-secondary-desktop" onClick={() => setWizard({ open: true, mode: 'edit', record: i })}>
-              <Icon name="edit" size={14} />
-              Edit Property
-            </button>
-            <button type="button" className="btn-primary-desktop" onClick={() => router.push('/leads')}>
-              <Icon name="plus" size={14} />
-              Create Lead for {i.project}
-            </button>
-          </div>
-        </div>
-
-        <div className="prop-gallery-card">
-          <DetailHeader
-            avatar={<Icon name="building" size={24} stroke={2} />}
-            title={i.name}
-            pill={<Pill kind={i.status} label={i.status === 'active' ? 'Active' : 'Draft'} />}
-            subtitle={i.location || i.city}
-            chips={[
-              { icon: 'building', text: `${i.configuration} · ${i.areaSqFt.toLocaleString('en-IN')} sq.ft` },
-              { icon: 'chart', text: moneyShort(i.price) },
-              { icon: 'user', text: i.assignedAgent || 'Unassigned' },
-            ]}
-          />
-
-          <div className="prop-gallery-hero">
-            <Icon name="building" size={44} stroke={1.6} />
-            <span className="prop-card-media-label">
-              {activeMedia.kind} Placeholder · {i.propertyType}
-            </span>
-            <span className="prop-gallery-caption">
-              {activeMedia.label} ({activeMedia.meta})
-            </span>
-          </div>
-
-          <div className="prop-gallery-thumbs">
-            {media.map((m, idx) => (
-              <button
-                key={m.id}
-                type="button"
-                className={`prop-gallery-thumb ${idx === galleryIdx ? 'is-active' : ''}`}
-                onClick={() => setGalleryIdx(idx)}
-              >
-                <strong>{m.kind}</strong>
-                <span>{m.label}</span>
-              </button>
-            ))}
-          </div>
-
-          <StatRow
-            cards={[
-              { icon: 'chart', label: 'Asking Price', value: moneyShort(i.price), tone: 'amber' },
-              { icon: 'building', label: 'Area', value: `${i.areaSqFt.toLocaleString('en-IN')} sq.ft`, tone: 'blue' },
-              { icon: 'pin', label: 'Site Visits', value: String(visits.length), tone: 'green' },
-              { icon: 'users', label: 'Matched Leads', value: String(matchedLeads.length), tone: 'purple' },
-            ]}
-          />
-        </div>
-
-        <div className="prop-full-tabs-card">
-          <div className="sheet-tabs-nav desktop-tabs-nav sp-detail-tabs scroll-row" role="tablist">
-            {tabs.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={detailTab === t.key}
-                className={`sheet-tab-btn ${detailTab === t.key ? 'active' : ''}`}
-                onClick={() => setDetailTab(t.key)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
-          <div key={detailTab} className="sp-content list-fade" style={{ padding: 20 }}>
-            {detailTab === 'overview' && (
-              <>
-                <DetailCard
-                  icon="building"
-                  title="Property Overview"
-                  right={
-                    <button type="button" className="btn-edit-action" title="Edit Property" onClick={() => setWizard({ open: true, mode: 'edit', record: i })}>
-                      <Icon name="edit" size={14} />
-                      Edit
-                    </button>
-                  }
-                >
-                  <DetailGrid
-                    pairs={[
-                      ['Name', i.name],
-                      ['Type', `${i.interestType} · ${i.propertyType}`],
-                      ['Status', i.status === 'active' ? 'Active' : 'Draft'],
-                      ['Price', moneyShort(i.price)],
-                      ['Area', `${i.areaSqFt.toLocaleString('en-IN')} sq.ft`],
-                      ['Location', i.location],
-                      ['Assigned Agent', i.assignedAgent || 'Unassigned'],
-                      ['RERA ID', i.reraId || '—'],
-                    ]}
-                  />
-                </DetailCard>
-                <DetailCard
-                  icon="user"
-                  title="Owner Details"
-                  right={<Pill kind={i.ownerStatus === 'Pending KYC' ? 'warm' : 'active'} label={i.ownerStatus || 'Verified'} />}
-                >
-                  <DetailGrid
-                    pairs={[
-                      ['Owner Name', i.ownerName || '—'],
-                      ['Contact Number', i.ownerPhone || '—'],
-                      ['Email ID', i.ownerEmail || '—'],
-                      ['Status', i.ownerStatus || 'Verified'],
-                    ]}
-                  />
-                </DetailCard>
-                <OverviewCard text={i.description} title="Description" />
-                <HighlightsCard items={i.amenities} title="Amenities & Highlights" />
-              </>
-            )}
-
-            {detailTab === 'site-visits' && (
-              <DetailCard icon="calendar" title="Scheduled & Completed Site Visits">
-                <div className="sp-group">
-                  {visits.map((v) => (
-                    <div key={v.id} className="sp-linkrow" style={{ alignItems: 'flex-start' }}>
-                      <span className="sp-tile sp-tile-sm">
-                        <Icon name={v.status === 'Completed' ? 'checkCircle' : 'calendar'} size={18} />
-                      </span>
-                      <div className="sp-linkrow-text" style={{ whiteSpace: 'normal' }}>
-                        <b>{v.leadName}</b>
-                        <small>
-                          {v.dateTime} · Advisor: {v.advisor}
-                        </small>
-                        <small style={{ color: '#334155', marginTop: 4, whiteSpace: 'normal' }}>Feedback: {v.feedback}</small>
-                      </div>
-                      <div className="sp-linkrow-right">
-                        <Pill kind={v.status === 'Completed' ? 'active' : 'scheduled'} label={v.status} />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </DetailCard>
-            )}
-
-            {detailTab === 'documents' && (
-              <DetailCard icon="note" title="Brochure, RERA, Title Papers & Approvals">
-                <div className="sp-group">
-                  {documents.map((doc) => (
-                    <div key={doc.id} className="sp-linkrow">
-                      <span className="sp-tile sp-tile-sm">
-                        <Icon name="note" size={18} />
-                      </span>
-                      <div className="sp-linkrow-text">
-                        <b>{doc.name}</b>
-                        <small>
-                          {doc.category} · {doc.meta}
-                        </small>
-                      </div>
-                      <div className="sp-linkrow-right">
-                        <Pill kind={doc.status === 'Pending' ? 'warm' : 'active'} label={doc.status} />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </DetailCard>
-            )}
-
-            {detailTab === 'pricing' && (
-              <>
-                <DetailCard icon="chart" title="Unit & Pricing Breakdown">
-                  <DetailGrid
-                    pairs={[
-                      ['Asking Price', money(i.price)],
-                      ['Rate / sq.ft', i.pricePerSqFt ? `${money(i.pricePerSqFt)} / sq.ft` : '—'],
-                      ['Token / Booking', i.tokenAmount ? money(i.tokenAmount) : '—'],
-                      ['Carpet / Plot Area', `${i.areaSqFt.toLocaleString('en-IN')} sq.ft`],
-                      ['Configuration', i.configuration],
-                      ['Possession', i.possession],
-                    ]}
-                  />
-                </DetailCard>
-                <DetailCard icon="layers" title="Media, Floor Plans & Tours">
-                  <div className="sp-group">
-                    {media.map((m) => (
-                      <div key={m.id} className="sp-linkrow">
-                        <span className="sp-tile sp-tile-sm">
-                          <Icon name="building" size={18} />
-                        </span>
-                        <div className="sp-linkrow-text">
-                          <b>{m.label}</b>
-                          <small>{m.meta}</small>
-                        </div>
-                        <div className="sp-linkrow-right">
-                          <Pill kind="scheduled" label={m.kind} />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </DetailCard>
-              </>
-            )}
-
-            {detailTab === 'leads' && (
-              <DetailCard icon="users" title="Matching Buyer / Tenant Leads">
-                {matchedLeads.length ? (
-                  <div className="sp-group">
-                    {matchedLeads.map((l) => (
-                      <div
-                        key={l.id}
-                        className="sp-linkrow"
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => router.push(`/leads?selected=${encodeURIComponent(l.id)}`)}
-                      >
-                        <span className="sp-tile sp-tile-sm">{initials(l.name)}</span>
-                        <div className="sp-linkrow-text">
-                          <b>{l.name}</b>
-                          <small>
-                            {l.configuration} {l.propertyType} · {l.preferredLocation}
-                          </small>
-                        </div>
-                        <div className="sp-linkrow-right">
-                          <b>{l.status.toUpperCase()}</b>
-                          <small>{l.assignedToName || 'Unassigned'}</small>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="state-box state-box-compact">
-                    <div className="state-box-ico"><Icon name="users" size={18} /></div>
-                    <h4>No matching leads yet</h4>
-                    <p>Leads matching this property type or city will appear here.</p>
-                  </div>
-                )}
-              </DetailCard>
-            )}
-          </div>
-        </div>
-
-        <div className="prop-full-footer">
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn-secondary-desktop" onClick={() => router.push('/site-visits')}>
-              <Icon name="calendar" size={14} />
-              Schedule Site Visit
-            </button>
-            <button
-              type="button"
-              className="btn-secondary-desktop"
-              onClick={() => {
-                const msg = encodeURIComponent(`*${i.name}*\nLocation: ${i.location}\nConfig: ${i.configuration} (${i.areaSqFt} sq.ft)\nPrice: ${moneyShort(i.price)}\nPossession: ${i.possession}`);
-                window.open(`https://wa.me/?text=${msg}`, '_blank', 'noopener');
-              }}
-            >
-              <Icon name="whatsapp" size={14} />
-              Share on WhatsApp
-            </button>
-          </div>
-          <button
-            type="button"
-            className="btn-secondary-desktop"
-            onClick={(e) => {
-              e.stopPropagation();
-              const rect = e.currentTarget.getBoundingClientRect();
-              setMenuState({ item: i, top: Math.max(12, rect.top - 160), left: Math.max(12, rect.right - 180) });
-            }}
-          >
-            <Icon name="more" size={14} />
-            More Actions
-          </button>
-        </div>
+      <div className="prop-grid list-fade">
+        {visible.map((item) => (
+          <PropertyCard key={item.id} item={item} onOpen={() => openProperty(item.id)} onMenu={openMenu(item)} />
+        ))}
       </div>
     );
   };
 
   return (
     <>
-      {selectedProperty ? (
-        renderFullDetail(selectedProperty)
+      {selected ? (
+        <PropertyDetail
+          key={selected.id}
+          item={selected}
+          onBack={closeProperty}
+          onEdit={() => setWizard({ open: true, mode: 'edit', record: selected })}
+          onMenu={openMenu(selected)}
+        />
       ) : (
         <div className="prop-page-wrap">
+          {!phone && <h1 className="dash-welcome-title">Properties</h1>}
           <div className="prop-filter-bar">
-            <div className="prop-filter-top">
-              <div className="compact-search-bar">
-                <Icon name="search" size={15} />
-                <input
-                  type="text"
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
-                  placeholder="Search properties, projects, localities, RERA..."
-                  aria-label="Search properties"
-                />
-              </div>
-              <DropdownFilter options={locationOptions} value={cityFilter} onChange={setCityFilter} compact ariaLabel="Filter by city" />
-              <div className="compact-tabs-nav tabs-scroller scroll-row" role="tablist">
-                {(
-                  [
-                    { key: 'all', label: `All (${properties.length})` },
-                    { key: 'active', label: `Active (${properties.filter((p) => p.status === 'active').length})` },
-                    { key: 'draft', label: `Draft (${properties.filter((p) => p.status === 'draft').length})` },
-                    { key: 'featured', label: `Featured (${properties.filter((p) => p.featured).length})` },
-                  ] as const
-                ).map((t) => (
-                  <button
-                    key={t.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={statusTab === t.key}
-                    className={`compact-tab-btn ${statusTab === t.key ? 'active' : ''}`}
-                    onClick={() => setStatusTab(t.key)}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
+            <div className="compact-search-bar">
+              <Icon name="search" size={15} />
+              <input type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, project, locality, RERA..." aria-label="Search properties" />
+              {q && (
+                <button type="button" className="search-clear" aria-label="Clear search" onClick={() => setQ('')}>
+                  <Icon name="close" size={13} stroke={2.5} />
+                </button>
+              )}
             </div>
-
-            <div className="compact-tabs-nav tabs-scroller scroll-row" role="group" aria-label="Property type filter">
-              {['', 'Apartment', 'Villa', 'Plot', 'Commercial', 'Penthouse'].map((pt) => (
+            <DropdownFilter options={cityOptions} value={cityFilter} onChange={setCityFilter} compact ariaLabel="Filter by city" />
+            <DropdownFilter
+              options={[{ value: '', label: 'All types' }, ...PROPERTY_TYPES.map((t) => ({ value: t, label: t }))]}
+              value={typeFilter}
+              onChange={(type) => setFilter({ type })}
+              compact
+              ariaLabel="Filter by property type"
+            />
+            <div className="compact-tabs-nav tabs-scroller scroll-row" role="tablist" aria-label="Properties by status">
+              {STATUS_TABS.map((t) => (
                 <button
-                  key={pt || 'all-types'}
+                  key={t.key}
                   type="button"
-                  className={`compact-tab-btn ${typeFilter === pt ? 'active' : ''}`}
-                  onClick={() => setTypeFilter(pt)}
+                  role="tab"
+                  aria-selected={statusTab === t.key}
+                  className={`compact-tab-btn ${statusTab === t.key ? 'active' : ''}`}
+                  onClick={() => setStatusTab(t.key)}
                 >
-                  {pt || 'All Types'}
+                  {t.label} <span className="tab-count">{searched.filter(t.test).length}</span>
                 </button>
               ))}
             </div>
           </div>
-
-          {loading ? (
-            <div className="prop-grid">
-              {[0, 1, 2, 3].map((idx) => (
-                <div key={idx} className="prop-card" style={{ padding: 14 }}>
-                  <div className="skel" style={{ height: 150, marginBottom: 12 }} />
-                  <div className="skel" style={{ height: 16, width: '70%', marginBottom: 8 }} />
-                  <div className="skel" style={{ height: 13, width: '50%' }} />
-                </div>
-              ))}
-            </div>
-          ) : filtered.length === 0 ? (
-            <div className="details-section-card">
-              <div className="state-box">
-                <div className="state-box-ico">
-                  <Icon name="building" size={20} />
-                </div>
-                <h4>No properties match</h4>
-                <p>Try clearing the search or switching city/type filters.</p>
-              </div>
-            </div>
-          ) : (
-            <div className="prop-grid list-fade">
-              {filtered.map((item) => {
-                const matchedCount = getMatchedLeadsForProperty(item).length;
-                return (
-                  <article
-                    key={item.id}
-                    role="button"
-                    tabIndex={0}
-                    className="prop-card"
-                    onClick={() => openProperty(item.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        openProperty(item.id);
-                      }
-                    }}
-                  >
-                    <div className="prop-card-media">
-                      <div className="prop-card-top-badges">
-                        <Pill kind={item.status} label={item.status === 'active' ? 'Active' : 'Draft'} />
-                        <button
-                          type="button"
-                          className="card-circle-action-btn btn-action-more"
-                          style={{ background: '#FFFFFF' }}
-                          aria-label={`More actions for ${item.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            setMenuState({ item, top: rect.bottom + 6, left: Math.max(12, rect.right - 180) });
-                          }}
-                        >
-                          <Icon name="more" size={14} />
-                        </button>
-                      </div>
-                      <Icon name="building" size={32} stroke={1.7} />
-                      <span className="prop-card-media-label">{item.propertyType} Photo Placeholder</span>
-                      <span className="prop-card-price-tag">{moneyShort(item.price)}</span>
-                    </div>
-                    <div className="prop-card-body">
-                      <h3 className="prop-card-title">{item.name}</h3>
-                      <p className="prop-card-loc">
-                        <Icon name="pin" size={13} />
-                        {item.location}
-                      </p>
-                      <div className="prop-card-specs">
-                        <span>
-                          {item.configuration} · {item.areaSqFt.toLocaleString('en-IN')} sq.ft
-                        </span>
-                        <span>{plural(matchedCount, 'lead')}</span>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+          {projectFilter && (
+            <button type="button" className="filter-chip" aria-label={`Stop filtering by ${projectFilter}`} onClick={() => setFilter({ project: '' })}>
+              Project: {projectFilter}
+              <Icon name="close" size={13} stroke={2.5} />
+            </button>
           )}
+          {renderList()}
         </div>
       )}
 
-      {renderMenu()}
+      {menu && <RowMenu anchor={menu.anchor} options={menuOptions(menu.item)} onClose={() => setMenu(null)} onSelect={(key) => onMenuSelect(key, menu.item)} />}
 
       <WizardModal
         key={`${wizard.mode}-${wizard.record?.id || 'new'}-${wizard.open}`}
@@ -751,7 +707,7 @@ function PropertiesContent() {
         initialValues={wizard.record ? toFormValues(wizard.record) : BLANK_FORM}
         preview={(v) => ({
           title: v.name.trim() || 'Untitled property',
-          lines: [v.location, [v.configuration, v.propertyType].filter(Boolean).join(' · '), v.price ? moneyShort(Number(v.price)) : ''],
+          lines: [v.location, [v.configuration, v.propertyType].filter(Boolean).join(' '), v.price ? moneyShort(Number(v.price)) : ''],
         })}
         onSave={handleSave}
         onClose={() => setWizard({ open: false, mode: 'add', record: null })}
@@ -760,7 +716,7 @@ function PropertiesContent() {
       <ConfirmDialog
         open={!!deleteTarget}
         title={`Delete ${deleteTarget?.name || 'this property'}?`}
-        text="This removes the property from your Real Estate inventory."
+        text="This removes the property from your inventory. It cannot be undone."
         confirm="Delete"
         danger
         onConfirm={() => {

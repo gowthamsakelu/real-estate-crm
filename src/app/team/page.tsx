@@ -1,2 +1,6 @@
-import { ComingSoonView } from '@/components/shared/ComingSoonView';
-export default function TeamPage() { return <ComingSoonView pageKey="team" />; }
+import { redirect } from 'next/navigation';
+
+/** Staff is the page for the team. This keeps old /team links working. */
+export default function TeamPage() {
+  redirect('/staff');
+}

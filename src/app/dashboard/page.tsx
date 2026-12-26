@@ -1,381 +1,183 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { Icon } from '@/lib/icons';
-import { readLeads, type Lead } from '@/lib/lead-store';
+import Link from 'next/link';
+import { useShell } from '@/components/shared/AppShell';
+import { BarList, PeriodFilter } from '@/components/shared/Figures';
+import { DetailCard, Pill, RecordList, StatRow } from '@/components/shared/PageUi';
+import { useStoreVersion } from '@/components/shared/useStoreVersion';
+import { DEAL_STAGES, readDeals } from '@/lib/deal-store';
+import { readFollowUpItems } from '@/lib/followup-store';
+import { isoDate, shortDateTime } from '@/lib/format';
+import { moneyShort, plural, readLeads, STAGES } from '@/lib/lead-store';
+import { buildAlerts, inPeriod, isOpenDeal, isOpenVisit, isWonDeal, sum, wonOn, type CrmAlert, type PeriodKey } from '@/lib/metrics';
+import { readProperties } from '@/lib/property-store';
+import { readVisits, VISIT_STATUS_PILL } from '@/lib/site-visit-store';
 
-type PeriodKey = 'today' | '1w' | '1m' | '6m' | 'year';
+const PERIODS: PeriodKey[] = ['today', '1w', '1m', '6m', 'year'];
+const PROPERTY_TYPES = ['Apartment', 'Villa', 'Penthouse', 'Commercial', 'Plot'] as const;
+const ALERTS_SHOWN = 6;
 
-const RANGES: [PeriodKey, string][] = [
-  ['today', 'Today'],
-  ['1w', '1 Week'],
-  ['1m', '1 Month'],
-  ['6m', '6 Months'],
-  ['year', 'Year'],
-];
-
-const PERIOD_FACTOR: Record<PeriodKey, number> = {
-  today: 1,
-  '1w': 3.5,
-  '1m': 8,
-  '6m': 24,
-  year: 42,
+const ALERT_PILL: Record<CrmAlert['kind'], { kind: string; label: string }> = {
+  overdue: { kind: 'hot', label: 'Overdue' },
+  due: { kind: 'warm', label: 'Due' },
+  visit: { kind: 'scheduled', label: 'Visit' },
+  lead: { kind: 'new', label: 'New lead' },
 };
 
-interface KpiIndicator {
-  label: string;
-  value: number;
-  dotClass: string;
-}
-
-interface KpiCardConfig {
-  id: string;
-  title: string;
-  subtitle: string;
-  value: number;
-  icon: string;
-  iconBgClass: string;
-  href: string;
-  indicators: KpiIndicator[];
-}
-
-function DashboardKpiCard({ card, onOpen }: { card: KpiCardConfig; onOpen: (href: string) => void }) {
-  return (
-    <article
-      className="dash-kpi-card"
-      role="button"
-      tabIndex={0}
-      onClick={() => onOpen(card.href)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onOpen(card.href);
-        }
-      }}
-    >
-      <div className="dash-kpi-top">
-        <div className="dash-kpi-left">
-          <div className={`dash-kpi-icon ${card.iconBgClass}`}>
-            <Icon name={card.icon} size={20} stroke={2} />
-          </div>
-          <div className="dash-kpi-title-col">
-            <h3 className="dash-kpi-title">{card.title}</h3>
-            <span className="dash-kpi-subtitle">{card.subtitle}</span>
-          </div>
-        </div>
-        <div className="dash-kpi-arrow" aria-hidden="true">
-          <Icon name="chevronRight" size={16} stroke={2.5} />
-        </div>
-      </div>
-
-      <div className="dash-kpi-val-row">
-        <span className="dash-kpi-val">{card.value.toLocaleString('en-IN')}</span>
-      </div>
-
-      <div className="dash-kpi-divider" />
-
-      <div className="dash-kpi-bottom">
-        {card.indicators.map((ind) => (
-          <div key={ind.label} className="dash-kpi-indicator">
-            <div className="dash-ind-label-wrap">
-              <span className={`dash-status-dot ${ind.dotClass}`} />
-              <span className="dash-ind-label">{ind.label}</span>
-            </div>
-            <span className="dash-ind-val">{ind.value.toLocaleString('en-IN')}</span>
-          </div>
-        ))}
-      </div>
-    </article>
-  );
-}
-
-function SectionHeader({ icon, title, subtitle, tag }: { icon: string; title: string; subtitle: string; tag?: string }) {
-  return (
-    <div className="dash-section-header">
-      <div className="dash-section-title-wrap">
-        <div className="dash-section-icon">
-          <Icon name={icon} size={18} stroke={2} />
-        </div>
-        <div>
-          <h2 className="dash-section-title">{title}</h2>
-          <p className="dash-section-sub">{subtitle}</p>
-        </div>
-      </div>
-      {tag && <span className="dash-alert-tag">{tag}</span>}
-    </div>
-  );
-}
+/** deals/page.tsx shows loan processing inside its Agreement tab. */
+const dealTab = (stage: string) => (stage === 'loan_processing' ? 'agreement' : stage);
 
 export default function DashboardPage() {
-  const router = useRouter();
-  const [period, setPeriod] = useState<PeriodKey>('today');
-  const [leads, setLeads] = useState<Lead[]>([]);
-  const [clock, setClock] = useState('');
+  const { setHeaderLine } = useShell();
+  const version = useStoreVersion();
+  const [period, setPeriod] = useState<PeriodKey>('1m');
 
+  const data = useMemo(() => {
+    if (!version) return null;
+    return { leads: readLeads(), deals: readDeals(), visits: readVisits(), followUps: readFollowUpItems(), properties: readProperties() };
+  }, [version]);
+
+  const today = version ? new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) : '';
   useEffect(() => {
-    setLeads(readLeads());
-    const tick = () => setClock(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true }));
-    tick();
-    const t = setInterval(tick, 60000);
-    return () => clearInterval(t);
-  }, []);
+    setHeaderLine(today);
+    return () => setHeaderLine('');
+  }, [today, setHeaderLine]);
 
-  const scale = (base: number) => Math.round(base * PERIOD_FACTOR[period]);
+  if (!data) {
+    return (
+      <div className="dash-container" aria-busy="true" aria-label="Loading dashboard">
+        <div className="dash-scroll-page">
+          <div className="skel" style={{ height: 40, width: 220 }} />
+          <div className="skel" style={{ height: 74 }} />
+          <div className="skel" style={{ height: 320 }} />
+        </div>
+      </div>
+    );
+  }
 
-  const categories = useMemo(() => {
-    const newCount = leads.filter((l) => l.status === 'new').length;
-    const contactedCount = leads.filter((l) => l.status === 'contacted').length;
-    const siteVisitLeadCount = leads.filter((l) => l.status === 'site_visit').length;
-    const warmCount = leads.filter((l) => l.status === 'warm').length;
-    const hotCount = leads.filter((l) => l.status === 'hot').length;
-    const convertedCount = leads.filter((l) => l.status === 'converted').length;
-    const lostCount = leads.filter((l) => l.status === 'lost').length;
-    const currentLeadTotal = newCount + contactedCount + siteVisitLeadCount + warmCount + hotCount;
-    const salesLeadTotal = hotCount + convertedCount;
-
-    const leadsManagement: KpiCardConfig[] = [
-      {
-        id: 'current-lead',
-        title: 'Current Lead',
-        subtitle: 'Active prospects in pipeline',
-        value: currentLeadTotal,
-        icon: 'userPlus',
-        iconBgClass: 'dash-ico-indigo',
-        href: '/leads',
-        indicators: [
-          { label: 'New', value: newCount, dotClass: 'dot-blue' },
-          { label: 'Warm', value: warmCount, dotClass: 'dot-amber' },
-          { label: 'Hot', value: hotCount, dotClass: 'dot-red' },
-        ],
-      },
-      {
-        id: 'sales-lead',
-        title: 'Sales Lead',
-        subtitle: 'High-intent & converted deals',
-        value: salesLeadTotal,
-        icon: 'briefcase',
-        iconBgClass: 'dash-ico-emerald',
-        href: '/leads',
-        indicators: [
-          { label: 'Hot', value: hotCount, dotClass: 'dot-amber' },
-          { label: 'Converted', value: convertedCount, dotClass: 'dot-green' },
-        ],
-      },
-      {
-        id: 'rejected-leads',
-        title: 'Rejected Leads',
-        subtitle: 'Closed lost & disqualified',
-        value: lostCount,
-        icon: 'alertCircle',
-        iconBgClass: 'dash-ico-amber',
-        href: '/leads',
-        indicators: [
-          { label: 'Lost', value: lostCount, dotClass: 'dot-red' },
-          { label: 'Contacted', value: contactedCount, dotClass: 'dot-blue' },
-        ],
-      },
-      {
-        id: 'all-leads',
-        title: 'All Leads',
-        subtitle: 'Total leads in CRM',
-        value: leads.length,
-        icon: 'users',
-        iconBgClass: 'dash-ico-cyan',
-        href: '/leads',
-        indicators: [
-          { label: 'Active', value: currentLeadTotal, dotClass: 'dot-blue' },
-          { label: 'Converted', value: convertedCount, dotClass: 'dot-green' },
-          { label: 'Lost', value: lostCount, dotClass: 'dot-red' },
-        ],
-      },
-    ];
-
-    const propertiesOverview: KpiCardConfig[] = [
-      {
-        id: 'all-properties',
-        title: 'All Properties',
-        subtitle: 'Total residential & commercial units',
-        value: 64,
-        icon: 'building',
-        iconBgClass: 'dash-ico-violet',
-        href: '/properties',
-        indicators: [
-          { label: 'Apartments', value: 32, dotClass: 'dot-blue' },
-          { label: 'Villas', value: 14, dotClass: 'dot-green' },
-          { label: 'Plots & Comm.', value: 18, dotClass: 'dot-amber' },
-        ],
-      },
-      {
-        id: 'active-properties',
-        title: 'Active Properties',
-        subtitle: 'Available inventory ready for visits',
-        value: 48,
-        icon: 'checkCircle',
-        iconBgClass: 'dash-ico-teal',
-        href: '/properties',
-        indicators: [
-          { label: 'For Sale', value: 35, dotClass: 'dot-green' },
-          { label: 'For Rent', value: 13, dotClass: 'dot-blue' },
-        ],
-      },
-    ];
-
-    const activitiesManagement: KpiCardConfig[] = [
-      {
-        id: 'current-follow-up',
-        title: 'Current Follow-up',
-        subtitle: 'Callbacks & reminders scheduled',
-        value: scale(7),
-        icon: 'clock',
-        iconBgClass: 'dash-ico-indigo',
-        href: '/follow-ups',
-        indicators: [
-          { label: 'Due Today', value: scale(5), dotClass: 'dot-amber' },
-          { label: 'Completed', value: scale(2), dotClass: 'dot-green' },
-        ],
-      },
-      {
-        id: 'current-site-visit',
-        title: 'Current Site Visit',
-        subtitle: 'Upcoming property walkthroughs',
-        value: scale(4),
-        icon: 'pin',
-        iconBgClass: 'dash-ico-cyan',
-        href: '/site-visits',
-        indicators: [
-          { label: 'Scheduled', value: scale(3), dotClass: 'dot-blue' },
-          { label: 'In Progress', value: scale(1), dotClass: 'dot-amber' },
-        ],
-      },
-      {
-        id: 'total-site-visit',
-        title: 'Total Site Visit',
-        subtitle: 'All scheduled & completed visits',
-        value: scale(12),
-        icon: 'calendar',
-        iconBgClass: 'dash-ico-violet',
-        href: '/site-visits',
-        indicators: [
-          { label: 'Upcoming', value: scale(4), dotClass: 'dot-blue' },
-          { label: 'Completed', value: scale(8), dotClass: 'dot-green' },
-        ],
-      },
-      {
-        id: 'total-site-visit-done',
-        title: 'Total Site Visit Done',
-        subtitle: 'Completed walkthroughs with feedback',
-        value: scale(8),
-        icon: 'checkCircle',
-        iconBgClass: 'dash-ico-emerald',
-        href: '/site-visits',
-        indicators: [
-          { label: 'Shortlisted', value: scale(5), dotClass: 'dot-green' },
-          { label: 'Follow-up', value: scale(3), dotClass: 'dot-amber' },
-        ],
-      },
-      {
-        id: 'total-call-conversion',
-        title: 'Total Call Conversion Call',
-        subtitle: 'Calls converted to visits or deals',
-        value: scale(6),
-        icon: 'phone',
-        iconBgClass: 'dash-ico-teal',
-        href: '/leads',
-        indicators: [
-          { label: 'Connected', value: scale(14), dotClass: 'dot-blue' },
-          { label: 'Converted', value: scale(6), dotClass: 'dot-green' },
-        ],
-      },
-    ];
-
-    return { leadsManagement, propertiesOverview, activitiesManagement };
-  }, [leads, period]);
-
-  const todayStr = new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  const { leads, deals, visits, followUps, properties } = data;
+  const alerts = buildAlerts(leads, visits, followUps);
+  const wonDeals = deals.filter((d) => isWonDeal(d) && inPeriod(wonOn(d), period));
+  const openDeals = deals.filter(isOpenDeal);
+  const upcoming = visits
+    .filter((v) => isOpenVisit(v) && v.visitDate >= isoDate(new Date()))
+    .sort((a, b) => a.visitDate.localeCompare(b.visitDate));
+  const openLeads = leads.filter((l) => l.status !== 'converted' && l.status !== 'lost').length;
 
   return (
     <div className="dash-container">
       <div className="dash-scroll-page">
-        {/* 1. Welcome & Period Filter Header */}
         <header className="dash-welcome-header">
           <div className="dash-welcome-left">
-            <div className="dash-welcome-title-row">
-              <h1 className="dash-welcome-title">Estate Admin Overview</h1>
-            </div>
-            <div className="dash-welcome-meta-bar">
-              <span className="dash-meta-item">
-                <Icon name="calendar" size={14} />
-                {todayStr}
-              </span>
-              <span className="dash-meta-divider">•</span>
-              <span className="dash-live-time">
-                <span className="dash-live-time-dot" />
-                {clock || 'Live'}
-              </span>
-            </div>
+            <h1 className="dash-welcome-title">Overview</h1>
+            <p className="dash-welcome-msg">{today}</p>
           </div>
-
-          <div className="dash-welcome-right">
-            <div className="dash-time-filter" role="tablist" aria-label="Time range">
-              {RANGES.map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={period === key}
-                  className={`dash-filter-btn ${period === key ? 'active' : ''}`}
-                  onClick={() => setPeriod(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+          <PeriodFilter periods={PERIODS} value={period} onChange={setPeriod} />
         </header>
 
-        {/* 2. Leads Management Category */}
-        <section className="dash-cards-section">
-          <SectionHeader
-            icon="userPlus"
-            title="Leads Management"
-            subtitle="Live pipeline counts synced from your Leads module"
-            tag={`${leads.length} Total`}
-          />
-          <div className="dash-cards-grid" style={{ marginTop: 12 }}>
-            {categories.leadsManagement.map((card) => (
-              <DashboardKpiCard key={card.id} card={card} onOpen={(href) => router.push(href)} />
-            ))}
-          </div>
-        </section>
+        <StatRow
+          cards={[
+            { label: 'New leads', value: String(leads.filter((l) => inPeriod(l.createdAt, period)).length) },
+            { label: 'Site visits completed', value: String(visits.filter((v) => v.status === 'Completed' && inPeriod(v.visitDate, period)).length) },
+            { label: 'Deals won', value: String(wonDeals.length) },
+            { label: 'Value of won deals', value: moneyShort(sum(wonDeals, (d) => d.dealValue)) },
+          ]}
+        />
 
-        {/* 3. Properties Overview Category */}
-        <section className="dash-cards-section">
-          <SectionHeader
-            icon="building"
-            title="Properties Overview"
-            subtitle="Inventory across apartments, villas, plots, and commercial units"
-          />
-          <div className="dash-cards-grid" style={{ marginTop: 12 }}>
-            {categories.propertiesOverview.map((card) => (
-              <DashboardKpiCard key={card.id} card={card} onOpen={(href) => router.push(href)} />
-            ))}
-          </div>
-        </section>
+        <div className="dash-columns">
+          <div className="dash-column">
+            <DetailCard
+              heading="h2"
+              icon="bell"
+              title="Needs attention"
+              right={
+                <Link className="dash-link-btn" href="/follow-ups">
+                  All follow-ups
+                </Link>
+              }
+            >
+              <RecordList
+                empty="Nothing needs attention right now."
+                rows={alerts.slice(0, ALERTS_SHOWN).map((a) => ({
+                  id: a.id,
+                  icon: a.icon,
+                  title: a.title,
+                  sub: a.detail,
+                  href: a.href,
+                  right: <Pill kind={ALERT_PILL[a.kind].kind} label={ALERT_PILL[a.kind].label} />,
+                }))}
+              />
+              {alerts.length > ALERTS_SHOWN && <p className="dash-more">{alerts.length - ALERTS_SHOWN} more in notifications</p>}
+            </DetailCard>
 
-        {/* 4. Activities & Management Category */}
-        <section className="dash-cards-section">
-          <SectionHeader
-            icon="clock"
-            title="Activities & Management"
-            subtitle="Follow-ups, site visits, and call conversion metrics"
-          />
-          <div className="dash-cards-grid" style={{ marginTop: 12 }}>
-            {categories.activitiesManagement.map((card) => (
-              <DashboardKpiCard key={card.id} card={card} onOpen={(href) => router.push(href)} />
-            ))}
+            <DetailCard
+              heading="h2"
+              icon="pin"
+              title="Upcoming site visits"
+              right={
+                <Link className="dash-link-btn" href="/calendar">
+                  Open calendar
+                </Link>
+              }
+            >
+              <RecordList
+                empty="No site visits are scheduled."
+                rows={upcoming.slice(0, 5).map((v) => ({
+                  id: v.id,
+                  icon: 'pin',
+                  title: v.buyerName,
+                  sub: `${shortDateTime(v.visitDate, v.visitTime)}, ${v.projectOrUnit}`,
+                  note: `With ${v.assignedAgent}`,
+                  href: `/site-visits?selected=${encodeURIComponent(v.id)}`,
+                  right: <Pill kind={VISIT_STATUS_PILL[v.status]} label={v.status} />,
+                }))}
+              />
+            </DetailCard>
           </div>
-        </section>
+
+          <div className="dash-column">
+            <DetailCard heading="h2" icon="userPlus" title="Leads by stage" right={<span className="dash-total">{plural(openLeads, 'open lead')}</span>}>
+              <BarList rows={STAGES.map((s) => ({ key: s.key, label: s.label, count: leads.filter((l) => l.status === s.key).length, href: `/leads?tab=${s.key}` }))} />
+            </DetailCard>
+
+            <DetailCard
+              heading="h2"
+              icon="briefcase"
+              title="Open deals"
+              right={<span className="dash-total">{moneyShort(sum(openDeals, (d) => d.dealValue))}</span>}
+            >
+              <BarList
+                rows={DEAL_STAGES.filter((s) => !['registered', 'closed_won', 'lost'].includes(s.key)).map((s) => {
+                  const inStage = openDeals.filter((d) => d.stage === s.key);
+                  return {
+                    key: s.key,
+                    label: s.label,
+                    count: inStage.length,
+                    value: inStage.length ? moneyShort(sum(inStage, (d) => d.dealValue)) : undefined,
+                    href: `/deals?tab=${dealTab(s.key)}`,
+                  };
+                })}
+              />
+            </DetailCard>
+
+            <DetailCard
+              heading="h2"
+              icon="building"
+              title="Properties"
+              right={<span className="dash-total">{`${properties.filter((p) => p.status === 'active').length} active, ${properties.filter((p) => p.status === 'draft').length} draft`}</span>}
+            >
+              <BarList
+                rows={PROPERTY_TYPES.map((type) => ({
+                  key: type,
+                  label: type,
+                  count: properties.filter((p) => p.propertyType === type).length,
+                  href: `/properties?type=${type}`,
+                })).filter((r) => r.count > 0)}
+              />
+            </DetailCard>
+          </div>
+        </div>
       </div>
     </div>
   );

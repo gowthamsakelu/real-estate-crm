@@ -1,3 +1,6 @@
+import { isoDate } from './format';
+import { emitStoreChange } from './store-events';
+
 export type DealStage = 'negotiation' | 'token_paid' | 'agreement' | 'loan_processing' | 'registered' | 'closed_won' | 'lost';
 
 export interface DealActivity {
@@ -51,6 +54,8 @@ export interface DealItem {
   commissionAmount: number;
   advisorName: string;
   expectedCloseDate: string;
+  /** The day the deal was marked won or registered. Deals saved before this field existed do not have it. */
+  closedOn?: string;
   paymentMode: string;
   notes: string;
   milestones: { label: string; amount: number; dueDate?: string; receiptNo?: string; status: 'Paid' | 'Pending' }[];
@@ -283,9 +288,19 @@ export function readDeals(): DealItem[] {
 export function writeDeals(list: DealItem[]) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    emitStoreChange();
   } catch {
     /* ignore */
   }
+}
+
+export const isWonStage = (stage: DealStage) => stage === 'closed_won' || stage === 'registered';
+
+/** Records the day a deal is won, and clears it when the deal is reopened. */
+function withCloseDay(next: DealItem, before?: DealItem): DealItem {
+  if (!isWonStage(next.stage)) return { ...next, closedOn: undefined };
+  if (before && isWonStage(before.stage)) return next;
+  return { ...next, closedOn: isoDate(new Date()) };
 }
 
 export function saveDeal(
@@ -296,7 +311,7 @@ export function saveDeal(
   if (opts?.mode === 'edit' && opts.id) {
     const idx = list.findIndex((x) => x.id === opts.id);
     if (idx === -1) throw new Error('Deal not found.');
-    const updated: DealItem = { ...list[idx], ...payload };
+    const updated = withCloseDay({ ...list[idx], ...payload }, list[idx]);
     list[idx] = updated;
     writeDeals(list);
     return updated;
@@ -304,14 +319,14 @@ export function saveDeal(
   const nums = list.map((x) => Number(String(x.id).replace(/\D+/g, '')) || 300);
   const nextNum = Math.max(305, ...nums) + 1;
   const pending = Math.max(0, payload.dealValue - payload.receivedAmount);
-  const created: DealItem = {
+  const created = withCloseDay({
     ...payload,
     id: `DL-${nextNum}`,
     milestones: [
       ...(payload.receivedAmount > 0 ? [{ label: 'Booking / Initial Payment', amount: payload.receivedAmount, status: 'Paid' as const }] : []),
       ...(pending > 0 ? [{ label: 'Balance Due', amount: pending, status: 'Pending' as const }] : []),
     ],
-  };
+  });
   writeDeals([created, ...list]);
   return created;
 }
@@ -320,7 +335,7 @@ export function patchDeal(id: string, patch: Partial<DealItem>): DealItem | null
   const list = readDeals();
   const idx = list.findIndex((x) => x.id === id);
   if (idx === -1) return null;
-  list[idx] = { ...list[idx], ...patch };
+  list[idx] = withCloseDay({ ...list[idx], ...patch }, list[idx]);
   writeDeals(list);
   return list[idx];
 }
